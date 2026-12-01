@@ -1,0 +1,53 @@
+name: Profile Linux CSV paths
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare identical inputs on one runner
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("src/infrastructure/input/mod.rs")
+          s=p.read_text()
+          needle="if !path.is_file() {"
+          assert s.count(needle)==1
+          p.write_text(s.replace(needle,'if std::env::var_os("PROFILE_CSV_DIRECT").is_some() || !path.is_file() {'))
+          PY
+          cat >> tests/integration.rs <<'RUST'
+
+          #[test]
+          fn profile_linux_csv_paths() {
+              let temp = tempfile::tempdir().unwrap();
+              let input = temp.path().join("input.log");
+              let output = temp.path().join("out.csv");
+              let count: u32 = 200_000;
+              write_test_log(&input, count as usize);
+              let cfg = make_run_config(&input,&output);
+              let stop = Arc::new(AtomicBool::new(false));
+              for rep in 0..5 {
+                  let t = std::time::Instant::now();
+                  let n = dm_database_parser_sqllog::LogParserBuilder::new(&input).build().unwrap().iter().unwrap().map(Result::unwrap).map(std::hint::black_box).count();
+                  assert_eq!(n,count as usize);
+                  let parse=t.elapsed().as_secs_f64();
+                  let t = std::time::Instant::now();
+                  handle_run(&cfg,true,false,&stop).unwrap();
+                  let csv=t.elapsed().as_secs_f64();
+                  let data=std::fs::read(&output).unwrap();
+                  assert_eq!(data.iter().filter(|b| **b==b'\n').count(),count as usize+1);
+                  use std::hash::{Hash, Hasher};
+                  let mut hash=std::hash::DefaultHasher::new();
+                  data.hash(&mut hash);
+                  println!("PROFILE rep={rep} direct={} parse_rps={:.0} export_rps={:.0} csv_hash={:x}",std::env::var_os("PROFILE_CSV_DIRECT").is_some(),f64::from(count)/parse,f64::from(count)/csv,hash.finish());
+              }
+          }
+          RUST
+          cargo test --locked --release --test integration profile_linux_csv_paths -- --exact --nocapture
+          PROFILE_CSV_DIRECT=1 cargo test --locked --release --test integration profile_linux_csv_paths -- --exact --nocapture
