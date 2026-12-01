@@ -24,7 +24,7 @@ jobs:
       release_artifacts: true
 
   release-linux-x86:
-    name: Release sqllog2db-x86_64-linux
+    name: Release sqllog2db-x86_64-unknown-linux-gnu
     runs-on: ubuntu-latest
     container: debian:buster
     permissions:
@@ -53,18 +53,17 @@ jobs:
       - name: Prepare artifact
         run: |
           mkdir dist
-          cp target/x86_64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-x86_64-linux
           cp target/x86_64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-x86_64-unknown-linux-gnu
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: sqllog2db-x86_64-linux
+          name: sqllog2db-x86_64-unknown-linux-gnu
           path: dist/*
           retention-days: 1
 
   release-linux-arm:
-    name: Release sqllog2db-aarch64-linux
+    name: Release sqllog2db-aarch64-unknown-linux-gnu
     runs-on: ubuntu-24.04-arm
     container: debian:buster
     permissions:
@@ -93,13 +92,12 @@ jobs:
       - name: Prepare artifact
         run: |
           mkdir dist
-          cp target/aarch64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-aarch64-linux
           cp target/aarch64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-aarch64-unknown-linux-gnu
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: sqllog2db-aarch64-linux
+          name: sqllog2db-aarch64-unknown-linux-gnu
           path: dist/*
           retention-days: 1
 
@@ -114,10 +112,10 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: sqllog2db-x86_64-windows.exe
+            artifact: sqllog2db-x86_64-pc-windows-msvc.exe
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: sqllog2db-aarch64-macos
+            artifact: sqllog2db-aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
 
@@ -138,10 +136,8 @@ jobs:
           mkdir dist
           if [ "${{ matrix.target }}" = "x86_64-pc-windows-msvc" ]; then
             cp target/${{ matrix.target }}/release/sqllog2db.exe dist/${{ matrix.artifact }}
-            cp target/${{ matrix.target }}/release/sqllog2db.exe dist/sqllog2db-${{ matrix.target }}.exe
           else
             cp target/${{ matrix.target }}/release/sqllog2db dist/${{ matrix.artifact }}
-            cp target/${{ matrix.target }}/release/sqllog2db dist/sqllog2db-${{ matrix.target }}
           fi
         shell: bash
 
