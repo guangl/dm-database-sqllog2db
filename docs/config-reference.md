@@ -5,8 +5,8 @@
 所有配置段默认均不启用，写入配置才生效。配置段内部仍可有参数默认值，例如显式写 `[logging]` 后，未填的 level 使用 info。
 
 - 省略 `[replace_parameters]`：不替换参数，不输出 `normalized_sql` 列。
-- 省略 `[logging]` / `[error]`：不创建对应日志文件，运行日志默认输出到 stdout。
-- 省略所有 `[exporter.*]`：不默认选择导出器；`run` / `validate` 会提示需要配置导出器，`stats` 无需导出器。
+- 省略 `[logging]` / `[error]`：不创建对应日志文件，诊断信息默认输出到 stderr。
+- 省略所有 `[exporter.*]`：`run` 可用 `-o result.csv` 或 `-o result.parquet` 指定导出器。独立校验导出配置时需要导出器，`stats` 无需导出器。
 - 省略 `[sqllog]`：不默认读取 sqllogs 目录；通过配置 inputs 或命令行 `--input` 提供输入。
 - 省略 filter / output / stats：不附加过滤、字段投影或统计选项。统计命令自身的 top-N 等默认参数不变。
 
@@ -36,7 +36,7 @@ inputs = ["sqllogs"]
 
 ## [logging]
 
-控制应用日志（程序自身运行日志）的输出路径、级别和滚动保留。省略该段或未填写 file 时，运行日志输出到 stdout，不写日志文件；只有显式填写 file 才写文件。stdout 日志默认为 info，--verbose 使用 debug，--quiet 仅输出 error。
+控制应用日志（程序自身运行日志）的输出路径、级别和滚动保留。`run` 和 `stats` 默认在 stderr 显示警告和错误。使用 `-v` 显示扫描详情，使用 `-q` 仅显示错误。显式填写 file 时，应用日志同时按配置级别写入文件。
 
 ```toml
 [logging]
@@ -50,7 +50,7 @@ retention_days = 7
 
 | 字段 | 类型 | 默认值 | 描述 |
 |------|------|--------|------|
-| `file` | String | 未配置（输出到 stdout） | 显式指定后写入该文件，不可为空 |
+| `file` | String | 未配置（输出到 stderr） | 显式指定后写入该文件，不可为空 |
 | `level` | String | `"info"` | 最低日志级别（trace/debug/info/warn/error） |
 | `retention_days` | usize | `7` | 滚动日志保留天数，取值 1-365 |
 
@@ -60,7 +60,7 @@ retention_days = 7
 
 ## [error]（可选）
 
-解析错误日志。单独一个文件路径字段，收集解析失败的记录（纯文本行：`file | error | raw | line`）。省略该段则不写错误日志。
+解析错误日志。单独一个文件路径字段，记录源文件和解析器报告的错误，最多保留前 10,000 条。省略该段则不写错误日志。
 
 ```toml
 [error]
@@ -246,7 +246,7 @@ CSV 和 Parquet 按每条日志的原始单位写入耗时。默认导出时，`
 
 ### 配置验证
 
-运行前使用 `sqllog2db validate -c config.toml` 检查配置。验证会一次性报告所有错误（而非遇错即停）。常见问题：缺少必填字段、无效路径、TOML 语法错误。
+需要提前检查时，可使用 `sqllog2db validate -c config.toml` 检查配置。常见问题：缺少必填字段、无效路径、TOML 语法错误。
 
 ### 命令行子命令
 
@@ -254,12 +254,13 @@ sqllog2db 提供四个子命令：
 
 **`sqllog2db init`** — 生成默认配置文件。支持 `-o` 指定输出路径、`--force` 强制覆盖。
 
-**`sqllog2db validate`** — 校验配置文件。`-c` 指定配置文件路径，通过时静默退出（exit 0），失败时输出 `[FAIL] <字段>: <原因>` 并以非零码退出。
+**`sqllog2db validate`** — 校验配置文件。`-c` 指定配置文件路径，通过时显示 `Configuration valid.` 并返回 0，失败时输出 `[FAIL] <字段>: <原因>` 并以非零码退出。
 
-**`sqllog2db run`** — 执行日志导出。`-c` 指定配置文件路径，`-v` 详细模式，`-q` 静默模式。
+**`sqllog2db run`** — 执行日志导出。`-i` 指定输入，可重复使用。`-o` 按文件后缀选择 CSV 或 Parquet 并指定输出路径；同格式写入选项继续生效。`-c` 指定配置文件路径，`-v` 详细模式，`-q` 静默模式。
 
 **`sqllog2db stats`** — 统计分析。流式扫描日志文件，聚合慢 SQL 和高频 SQL，并直接在终端打印结果。
 - `-c` 指定配置文件路径（使用 `[sqllog]` 输入配置和 `[stats]` 统计配置）
+- `-i` 指定输入，可重复使用，覆盖配置中的输入列表。
 - `--top N`（默认 20）：每类结果显示 Top N 条记录
 - 不生成 Parquet/CSV 文件；`[exporter]` 配置对该命令不生效
 
@@ -277,6 +278,8 @@ sqllog2db 提供四个子命令：
 1. 命令行 `-c`/`--config`（`init` 为 `-o`/`--output`）
 2. 环境变量 `SQLLOG2DB_CONFIG`
 3. 当前工作目录下的 `./config.toml`
+
+`run` 和 `stats` 允许省略默认文件。通过命令行或环境变量指定的配置文件必须存在。
 
 用 `dm @guangl/sqllog2db init` 生成配置文件，或使用 `-o` 指定输出路径。
 

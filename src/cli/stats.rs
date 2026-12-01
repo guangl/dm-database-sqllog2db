@@ -30,6 +30,16 @@ pub fn handle_stats(
     from: Option<String>,
     to: Option<String>,
 ) -> Result<()> {
+    handle_stats_with_detail(cfg, top, from, to, false)
+}
+
+pub(super) fn handle_stats_with_detail(
+    cfg: &Config,
+    top: Option<u32>,
+    from: Option<String>,
+    to: Option<String>,
+    verbose: bool,
+) -> Result<()> {
     let (effective_top, effective_from, effective_to) = merge_stats_options(cfg, top, from, to);
 
     let mut merged_cfg = cfg.clone();
@@ -43,7 +53,7 @@ pub fn handle_stats(
         merged_cfg.stats.to
     );
 
-    crate::stats::run_stats(&merged_cfg, effective_top)
+    crate::stats::run_stats_with_detail(&merged_cfg, effective_top, verbose)
 }
 
 #[cfg(test)]

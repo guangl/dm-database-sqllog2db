@@ -322,12 +322,9 @@ fn test_error_log_written() {
 
     handle_run(&cfg, true, false, &Arc::new(AtomicBool::new(false))).unwrap();
 
-    // 逐条解析错误会被静默丢弃，error log 不再写出
-    assert!(
-        !error_log.exists(),
-        "逐条解析错误不应写入 error log，但找到了: {}",
-        error_log.display()
-    );
+    let details = std::fs::read_to_string(error_log).unwrap();
+    assert!(details.contains("t.log"));
+    assert!(details.contains("garbage line"));
 }
 
 /// 验证 `print_run_summary` 接受含 `EncodingError` 的 `ErrorStats` 时不 panic。
@@ -361,6 +358,8 @@ fn test_hint_output() {
         false,
         false,
         &super::report::RunSummary {
+            output_file: "result.csv",
+            error_file: None,
             elapsed: 0.1,
             processed_files: &[],
             total_records: 0,
@@ -399,7 +398,10 @@ fn test_write_error_log_run_still_truncates() {
         ..ErrorStats::default()
     };
 
-    super::report::write_error_log(&cfg, &stats);
+    assert_eq!(
+        super::report::write_error_log(&cfg, &stats),
+        Some(tmp_path.as_str())
+    );
 
     let content = std::fs::read_to_string(&tmp_path).expect("failed to read error log");
     assert!(
@@ -433,6 +435,8 @@ fn test_run_summary() {
         false,
         false,
         &super::report::RunSummary {
+            output_file: "result.csv",
+            error_file: None,
             elapsed: 1.5,
             processed_files: &[],
             total_records: 10,

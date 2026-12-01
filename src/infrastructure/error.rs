@@ -89,11 +89,12 @@ impl Error {
                 ConfigError::InvalidLogLevel { .. } => {
                     "Valid log levels: error, warn, info, debug, trace."
                 }
+                ConfigError::InvalidValue { field, .. } if field == "--output" => "",
                 ConfigError::InvalidValue { .. } => {
                     "Check the field value in the configuration file."
                 }
                 ConfigError::NoExporters => {
-                    "Enable at least one exporter: [exporter.parquet] or [exporter.csv]."
+                    "Configure [exporter.parquet] or [exporter.csv], or use run -o result.csv."
                 }
             },
             Error::File(e) => match e {
@@ -220,6 +221,7 @@ impl ErrorKind {
 /// 单条解析错误的详细记录。
 #[derive(Debug, Clone)]
 pub struct ParseErrorRecord {
+    /// Zero when the diagnostic has no separate source line.
     pub line_number: u64,
     pub raw_truncated: String,
     pub kind: ErrorKind,
@@ -239,6 +241,8 @@ pub struct ErrorStats {
 }
 
 impl ErrorStats {
+    pub(crate) const MAX_PARSE_RECORDS: usize = 10_000;
+
     #[must_use]
     pub fn has_errors(&self) -> bool {
         self.total_errors > 0
@@ -264,7 +268,6 @@ impl ErrorStats {
     }
 
     pub fn merge(&mut self, other: &ErrorStats) {
-        const MAX_RECORDS: usize = 10_000;
         self.total_errors += other.total_errors;
         self.parse_errors += other.parse_errors;
         self.export_errors += other.export_errors;
@@ -276,7 +279,7 @@ impl ErrorStats {
         }
         self.filtered_out += other.filtered_out;
         self.records_exported += other.records_exported;
-        let remaining_cap = MAX_RECORDS.saturating_sub(self.parse_error_records.len());
+        let remaining_cap = Self::MAX_PARSE_RECORDS.saturating_sub(self.parse_error_records.len());
         if remaining_cap > 0 {
             self.parse_error_records.extend(
                 other

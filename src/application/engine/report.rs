@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 /// 运行结果摘要数据（供 [`print_run_summary`] 渲染）。
 pub(super) struct RunSummary<'a> {
+    pub(super) output_file: &'a str,
+    pub(super) error_file: Option<&'a str>,
     pub(super) elapsed: f64,
     pub(super) processed_files: &'a [(PathBuf, usize)],
     pub(super) total_records: usize,
@@ -19,6 +21,8 @@ pub(super) fn print_run_summary(
     run_stats: &ErrorStats,
 ) {
     let RunSummary {
+        output_file,
+        error_file,
         elapsed,
         processed_files,
         total_records,
@@ -30,13 +34,18 @@ pub(super) fn print_run_summary(
             }
         }
         eprintln!(
-            "\n✓ SQL Log Export Task Completed in {elapsed:.2}s — {total_records} records total",
+            "\n✓ SQL Log Export Task Completed in {elapsed:.2}s — {total_records} records → {output_file}",
         );
         if run_stats.has_errors() {
             eprintln!(
                 "  Errors: {} total ({} parse, {} export)",
                 run_stats.total_errors, run_stats.parse_errors, run_stats.export_errors
             );
+            if let Some(path) = error_file {
+                eprintln!("  Error log: {path}");
+            }
+        }
+        if verbose && run_stats.has_errors() {
             eprintln!(
                 "  errors by type: encoding={}, field_missing={}, parse_failed={}",
                 run_stats
@@ -95,40 +104,44 @@ pub(super) fn print_run_summary(
 
 /// 将本次解析错误记录批量写出到配置的 error log 文件，覆盖已有内容。
 /// 无配置或无错误时为空操作；写出失败仅 warn 不终止。
-pub(super) fn write_error_log(cfg: &crate::config::Config, stats: &ErrorStats) {
-    let Some(error_cfg) = cfg.error.as_ref() else {
-        return;
-    };
+pub(super) fn write_error_log<'a>(
+    cfg: &'a crate::config::Config,
+    stats: &ErrorStats,
+) -> Option<&'a str> {
+    let path = &cfg.error.as_ref()?.file;
     if stats.parse_error_records.is_empty() {
-        return;
+        return None;
     }
-    let file = std::fs::File::create(&error_cfg.file);
-    let file = match file {
-        Ok(f) => f,
+    match write_error_records(path, stats) {
+        Ok(()) => Some(path),
         Err(e) => {
-            log::warn!("Failed to create error log {}: {e}", error_cfg.file);
-            return;
+            log::warn!("Failed to write error log {path}: {e}");
+            None
         }
-    };
-    let mut writer = std::io::BufWriter::new(file);
+    }
+}
+
+fn write_error_records(path: &str, stats: &ErrorStats) -> std::io::Result<()> {
+    let mut writer = std::io::BufWriter::new(std::fs::File::create(path)?);
     let truncated = stats.parse_errors > stats.parse_error_records.len();
     for rec in &stats.parse_error_records {
-        let _ = writeln!(
+        write!(writer, "[ERROR] ")?;
+        if rec.line_number > 0 {
+            write!(writer, "line {}: ", rec.line_number)?;
+        }
+        writeln!(
             writer,
-            "[ERROR] line {}: {}  reason: {}",
-            rec.line_number,
+            "{}  reason: {}",
             rec.raw_truncated,
             rec.kind.kind_display()
-        );
+        )?;
     }
     if truncated {
-        let _ = writeln!(
+        writeln!(
             writer,
             "[truncated; showing first 10000 of {} total parse errors]",
             stats.parse_errors
-        );
+        )?;
     }
-    if let Err(e) = writer.flush() {
-        log::warn!("Failed to flush error log: {e}");
-    }
+    writer.flush()
 }

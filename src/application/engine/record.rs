@@ -4,9 +4,9 @@
 //!   带进度条与 fatal 错误响应。
 
 use crate::engine::context::RunContext;
-use crate::error::ErrorStats;
+use crate::error::{ErrorKind, ErrorStats, ParseErrorRecord};
 use crate::exporter::ExporterManager;
-use crate::input::export_records;
+use crate::input::{InputParseError, export_records};
 use crate::model::LogRecord;
 use crate::pipeline::normalizer::ParamBuffer;
 use indicatif::ProgressBar;
@@ -22,6 +22,24 @@ pub(super) struct ProcessArgs<'a> {
     pub(super) file_index: usize,
     pub(super) total_files: usize,
     pub(super) pb: Option<&'a ProgressBar>,
+}
+
+impl ProcessArgs<'_> {
+    fn record_parse_error(&self, stats: &mut ErrorStats, error: &InputParseError) {
+        stats.add_parse_error();
+        *stats.by_type.entry(ErrorKind::ParseFailed).or_default() += 1;
+        if self.ctx.cfg.error.is_some()
+            && stats.parse_error_records.len() < ErrorStats::MAX_PARSE_RECORDS
+        {
+            // The adapter diagnostic includes its source line when available.
+            let detail: String = error.to_string().chars().take(512).collect();
+            stats.parse_error_records.push(ParseErrorRecord {
+                line_number: 0,
+                raw_truncated: format!("{}: {detail}", self.file_path),
+                kind: ErrorKind::ParseFailed,
+            });
+        }
+    }
 }
 
 /// 单条记录导出的只读环境：运行上下文、性能指标开关、文件路径（用于日志）。
@@ -212,7 +230,7 @@ pub(super) fn process_log_file(
         Err(e) => {
             log::warn!("parse failed for '{}': {e}", args.file_path);
             let mut file_stats = ErrorStats::default();
-            file_stats.add_parse_error();
+            args.record_parse_error(&mut file_stats, &e);
             return (0, file_stats);
         }
     };
@@ -230,7 +248,7 @@ pub(super) fn process_log_file(
             Ok(r) => r,
             Err(e) => {
                 log::warn!("skipping malformed record in '{}': {e}", args.file_path);
-                state.file_stats.add_parse_error();
+                args.record_parse_error(&mut state.file_stats, &e);
                 continue;
             }
         };

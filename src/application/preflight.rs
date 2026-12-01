@@ -45,13 +45,9 @@ fn check_log_path(path_str: &str, result: &mut PreflightResult) {
 }
 
 fn check_output_writable(cfg: &Config, result: &mut PreflightResult) {
-    use crate::config::exporter::ActiveExporter;
-    let file = match cfg.exporter.active() {
-        Some(ActiveExporter::Parquet(config)) => &config.file,
-        Some(ActiveExporter::Csv(config)) => &config.file,
-        None => return,
-    };
-    check_path_writable(file, result);
+    if let Some(file) = cfg.exporter.output_file() {
+        check_path_writable(file, result);
+    }
 }
 
 fn check_path_writable(file_path: &str, result: &mut PreflightResult) {
@@ -69,14 +65,9 @@ fn check_path_writable(file_path: &str, result: &mut PreflightResult) {
         return;
     }
 
-    // 用单次 open（create + write）镜像导出器实际行为，消除 exists() → open() 的 TOCTOU 竞争。
-    // truncate(false)：preflight 仅验证可写性，不截断已有文件。
-    if std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(path)
-        .is_err()
+    // 新文件由导出器按覆盖策略创建，尤其是 Parquet 的 create_new 模式。
+    if let Err(err) = std::fs::OpenOptions::new().write(true).open(path)
+        && err.kind() != std::io::ErrorKind::NotFound
     {
         result.errors.push(format!("输出文件不可写: {file_path}"));
     }

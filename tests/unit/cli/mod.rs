@@ -112,9 +112,9 @@ fn test_apply_verbosity_verbose_sets_debug() {
 }
 
 #[test]
-fn test_load_config_not_found_returns_default() {
-    let result = load_config("/nonexistent/path/config.toml");
-    assert!(result.is_ok());
+fn test_load_config_explicit_not_found_returns_error() {
+    let result = load_config(Some("/nonexistent/path/config.toml"));
+    assert!(result.is_err());
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn test_load_config_invalid_toml_returns_error() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("bad.toml");
     std::fs::write(&path, "not valid toml ][[[").unwrap();
-    let result = load_config(path.to_str().unwrap());
+    let result = load_config(path.to_str());
     assert!(result.is_err());
 }
 

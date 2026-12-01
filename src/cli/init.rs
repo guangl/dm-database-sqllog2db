@@ -15,8 +15,7 @@ pub fn handle_init(output_path: &str, force: bool) -> Result<()> {
     write_config_file(path, &content, force)?;
     info!("Next steps:");
     info!("  1. Edit configuration file: {output_path}");
-    info!("  2. Validate configuration: sqllog2db validate -c {output_path}");
-    info!("  3. Run export: sqllog2db run -c {output_path}");
+    info!("  2. Run export: sqllog2db run -c {output_path}");
     Ok(())
 }
 
@@ -82,8 +81,7 @@ pub fn handle_init_interactive(output_path: &str, force: bool) -> Result<()> {
     write_config_file(path, &content, force)?;
     info!("Next steps:");
     info!("  1. Edit configuration file: {output_path}");
-    info!("  2. Validate configuration: sqllog2db validate -c {output_path}");
-    info!("  3. Run export: sqllog2db run -c {output_path}");
+    info!("  2. Run export: sqllog2db run -c {output_path}");
     Ok(())
 }
 

@@ -52,19 +52,24 @@ pub fn run(
     if let Some(pb) = &pb {
         pb.finish_and_clear();
     }
+    let error_file = write_error_log(final_cfg, &run_stats);
+    if interrupted.load(Ordering::Acquire) {
+        return Err(Error::Interrupted);
+    }
     print_run_summary(
         quiet,
         verbose,
         &RunSummary {
+            output_file: final_cfg
+                .exporter
+                .output_file()
+                .ok_or(crate::error::ConfigError::NoExporters)?,
+            error_file,
             elapsed: total_start.elapsed().as_secs_f64(),
             processed_files: &processed_files,
             total_records,
         },
         &run_stats,
     );
-    write_error_log(final_cfg, &run_stats);
-    if interrupted.load(Ordering::Acquire) {
-        return Err(Error::Interrupted);
-    }
     Ok(run_stats)
 }
