@@ -125,36 +125,28 @@ cargo install dm-database-sqllog2db
 
 ### 作为 dameng-cli 插件安装
 
-需要 `dameng-cli` 0.4.0+ 和 Rust 1.95+。宿主只安装预编译插件，本地安装前先构建并准备包目录（以下为 Linux/macOS 示例）：
+使用支持单文件插件的 `dm` 管理器（`dm install --help` 列出 `--github` 和 `--release`）。在当前仓库中构建并安装：
 
 ```bash
-cargo build --release --locked --bin dm-sqllog2db
-package=$(mktemp -d)
-cp dm-plugin.toml target/release/dm-sqllog2db "$package/"
-dm install "$package"
-dm sqllog2db --help
+cargo build --release --locked --bin sqllog2db
+dm install ./target/release/sqllog2db
+dm show @guangl/sqllog2db
+dm @guangl/sqllog2db --help
 ```
 
-Windows 包目录需包含 `dm-plugin.toml` 与 `dm-sqllog2db.exe`。
-
-发布包含插件产物的新版本后，也可以从 Git 仓库安装。Release 必须提供对应平台的 `dm-sqllog2db-<target>` 二进制（Windows 二进制带 `.exe` 后缀）。旧 Release 仅有独立命令产物，不能用于插件安装：
+Windows 安装 `target/release/sqllog2db.exe`。离线安装时，将目标平台的这一个可执行文件复制到目标机，再执行 `dm install <文件路径>`。管理器通过 `sqllog2db --dameng-plugin-info` 读取内嵌的插件 ID、版本和描述。
 
 ```bash
-dm install https://github.com/guangl/dm-database-sqllog2db.git --rev <release-tag>
+dm @guangl/sqllog2db init -o myconfig.toml
+dm @guangl/sqllog2db validate -c myconfig.toml
+dm @guangl/sqllog2db run -c myconfig.toml -i ./sqllogs
 ```
 
-插件入口与独立命令共享全部参数、标准输入输出和退出码，因此 `sqllog2db run ...` 可直接改写为 `dm sqllog2db run ...`。宿主会保留 `SQLLOG2DB_CONFIG` 与 `RUST_LOG` 环境变量；输入和输出路径仍按调用 `dm` 时的当前目录解析。插件存储根目录通过 `DM_PLUGIN_HOME` 设置。
+单文件插件使用独立命令的配置规则。默认配置路径为调用目录的 `config.toml`，也可以用 `SQLLOG2DB_CONFIG` 或命令行参数指定。迁移已有配置时，可用 `-c` 直接指向原文件。
 
-Release 直接提供各平台已编译的 `dm-sqllog2db-<target>` 插件二进制；不附带校验文件或 JSON。宿主从仓库读取插件清单，再下载对应平台的 Release 二进制，无需本地编译。
+含此改动的提交推送后，可通过 `dm install --github guangl/dm-database-sqllog2db` 构建安装。发布包含 `sqllog2db-<Rust 目标三元组>` 的版本后，可用 `dm install --release guangl/dm-database-sqllog2db` 下载对应平台的程序。
 
-插件已启用 `completion-v1` 协议。加载 dameng-cli 的 Bash/Zsh 补全脚本后，`dm sqllog2db <Tab>` 可补全子命令、选项和配置/输入/输出路径；补全只读，不会创建配置或存储目录。
-
-插件默认使用宿主分配的配置目录中的 `config.toml`（即 `$DM_PLUGIN_CONFIG_DIR/config.toml`）：首次运行 `dm sqllog2db run|validate|stats` 时若该文件不存在，会按默认模板自动创建，之后一直复用，不会覆盖你的修改。`dm sqllog2db init` 同样默认写入该文件，可用于重新生成。`-c`/`--config` 或 `SQLLOG2DB_CONFIG` 指定的路径优先，且此时不会创建默认文件；独立命令 `sqllog2db` 仍默认读取当前目录的 `./config.toml`，也不会自动创建文件。
-```bash
-dm sqllog2db run                    # 使用 $DM_PLUGIN_CONFIG_DIR/config.toml
-dm sqllog2db run -c myconfig.toml   # 显式指定路径
-dm sqllog2db init --force           # 按默认模板重新生成插件配置
-```
+用 `dm show @guangl/sqllog2db --format json` 查看已登记的插件信息。
 
 ### 本地构建
 
