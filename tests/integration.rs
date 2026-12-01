@@ -2810,7 +2810,7 @@ fn test_cli_replace_parameters_requires_section_and_logging_is_optional() {
 }
 
 #[test]
-fn test_cli_default_logs_go_to_stdout_and_quiet_suppresses_info() {
+fn test_cli_run_keeps_stdout_clean_and_quiet_hides_summary() {
     use assert_cmd::Command;
     let dir = tempfile::TempDir::new().unwrap();
     let log_dir = dir.path().join("input");
@@ -2837,10 +2837,8 @@ fn test_cli_default_logs_go_to_stdout_and_quiet_suppresses_info() {
         let output = command.assert().success().get_output().clone();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(
-            stdout.contains("Application started"),
-            !quiet && !logging_section.contains("warn")
-        );
+        assert!(stdout.is_empty());
+        assert_eq!(stderr.contains("Export Task Completed"), !quiet);
         assert!(!stderr.contains("Application started"));
         assert!(!dir.path().join("logs").exists());
     }
@@ -2903,4 +2901,83 @@ overwrite = false
     assert_eq!(std::fs::read(path).unwrap(), bytes);
     assert!(!dir.path().join("unused.csv").exists());
     assert!(!dir.path().join("unused.parquet").exists());
+}
+
+#[test]
+fn nested_logs_produce_clean_reports_and_traceable_slow_sql() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for subdir in ["logs/a", "logs/b", "logs/diagnostics"] {
+        std::fs::create_dir_all(root.join(subdir)).unwrap();
+    }
+    let long_sql = format!("SELECT {} FROM slow_marker", "column_name, ".repeat(10));
+    let record = |session, sql: &str, elapsed| {
+        format!(
+            "2025-01-15 10:30:28.001 (EP[0] sess:{session} user:U trxid:1 stmt:0x1 appname:A ip:10.0.0.1) [ORA] : {sql}. EXECTIME: {elapsed}(ms) ROWCOUNT: 1(rows) EXEC_ID: 1.\n"
+        )
+    };
+    std::fs::write(
+        root.join("logs/a/sample.log"),
+        record("0x0001", "SELECT 1", 1),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("logs/b/sample.log"),
+        record("0x0002", &long_sql, 900),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("logs"), root.join("logs/b/parent")).unwrap();
+    std::fs::write(
+        root.join("config.toml"),
+        "[logging]\nfile='logs/diagnostics/app.log'\n",
+    )
+    .unwrap();
+
+    let invoke = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+            .current_dir(root)
+            .env_remove("SQLLOG2DB_CONFIG")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (brief, diagnostics) = invoke(&["stats", "-i", "logs", "--top", "1"]);
+    assert!(brief.contains("Slow SQL (top 1)") && brief.contains("..."));
+    assert!(!brief.contains("slow_marker") && diagnostics.is_empty());
+
+    let (detail, diagnostics) = invoke(&["stats", "-v", "-i", "logs", "--top", "1"]);
+    assert!(detail.contains(&long_sql), "{detail}");
+    assert!(
+        detail.contains(
+            &std::path::Path::new("logs")
+                .join("b")
+                .join("sample.log")
+                .display()
+                .to_string()
+        )
+    );
+    assert!(detail.contains("sess_id=0x0002"), "{detail}");
+    assert!(diagnostics.contains("scanner: scanning"));
+    assert!(!detail.contains("scanner: scanning"));
+
+    let (empty, _) = invoke(&["stats", "-i", "logs", "--from", "2099-01-01"]);
+    assert_eq!(
+        empty.trim(),
+        "已打开 2 个文件，有 2 条 [ORA] 记录，均在所选时间范围之外。"
+    );
+    let (_, summary) = invoke(&["run", "-i", "logs", "-i", "logs/a", "-o", "out.csv"]);
+    assert!(summary.contains("2 records → out.csv"), "{summary}");
+
+    write_test_log(&root.join("only-sel.log"), 3);
+    let (empty, _) = invoke(&["stats", "-i", "only-sel.log"]);
+    assert_eq!(
+        empty.trim(),
+        "已打开 1 个文件，已解析 3 条记录，其中 [ORA] 为 0 条。"
+    );
 }

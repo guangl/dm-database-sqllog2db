@@ -16,7 +16,7 @@ use std::path::PathBuf;
 /// 解析输入文件列表并检测 stdin pipe 模式。
 /// 返回 `(log_files, is_stdin_pipe)`。当无文件且非 Unix stdin pipe 时返回错误。
 pub(super) fn resolve_input_files(cfg: &Config) -> Result<(Vec<PathBuf>, bool)> {
-    let log_files = InputResolver::new(cfg.sqllog.inputs.clone()).log_files()?;
+    let log_files = InputResolver::configured_files(cfg)?;
     // Stdin pipe mode: fall back when no log files found AND stdin is not a terminal.
     // /dev/stdin is Unix-only; skip pipe mode on Windows.
     #[cfg(target_os = "windows")]

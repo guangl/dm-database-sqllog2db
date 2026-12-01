@@ -1,6 +1,6 @@
 use crate::config::{LOG_LEVELS, LoggingConfig};
 use crate::error::{Error, FileError, Result};
-use log::{Level, LevelFilter, Metadata, Record};
+use log::{LevelFilter, Metadata, Record};
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
 use std::fs::OpenOptions;
@@ -66,18 +66,12 @@ struct SimpleLogger {
     level: LevelFilter,
     file: Mutex<std::fs::File>,
     log_to_stdout: bool,
+    stderr_level: LevelFilter,
 }
 
 impl log::Log for SimpleLogger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        match self.level {
-            LevelFilter::Off => false,
-            LevelFilter::Error => metadata.level() == Level::Error,
-            LevelFilter::Warn => metadata.level() <= Level::Warn,
-            LevelFilter::Info => metadata.level() <= Level::Info,
-            LevelFilter::Debug => metadata.level() <= Level::Debug,
-            LevelFilter::Trace => true,
-        }
+        metadata.level() <= self.level.max(self.stderr_level)
     }
 
     fn log(&self, record: &Record) {
@@ -96,8 +90,12 @@ impl log::Log for SimpleLogger {
             let _ = std::io::stdout().write_all(msg.as_bytes());
         }
 
-        // 写到文件
-        if let Ok(mut f) = self.file.lock() {
+        if record.level() <= self.stderr_level {
+            let _ = std::io::stderr().write_all(msg.as_bytes());
+        }
+        if record.level() <= self.level
+            && let Ok(mut f) = self.file.lock()
+        {
             let _ = f.write_all(msg.as_bytes());
         }
     }
@@ -114,12 +112,33 @@ impl log::Log for SimpleLogger {
 ///
 /// 日志级别字符串非法，或日志目录/文件创建失败时返回错误。
 pub fn init_logging(config: &LoggingConfig, log_to_stdout: bool) -> Result<()> {
-    // 解析日志级别
     let level = parse_log_level(&config.level)?;
+    install_logger(config, level, log_to_stdout, LevelFilter::Off)
+}
+
+pub(crate) fn init_cli_logging(config: &LoggingConfig, console: LevelFilter) -> Result<()> {
+    let level = parse_log_level(&config.level)?;
+    install_logger(config, level, false, console)
+}
+
+fn install_logger(
+    config: &LoggingConfig,
+    level: LevelFilter,
+    log_to_stdout: bool,
+    stderr_level: LevelFilter,
+) -> Result<()> {
     let Some(file_path) = &config.file else {
         let _ = env_logger::Builder::new()
-            .target(env_logger::Target::Stdout)
-            .filter_level(level)
+            .target(if stderr_level == LevelFilter::Off {
+                env_logger::Target::Stdout
+            } else {
+                env_logger::Target::Stderr
+            })
+            .filter_level(if stderr_level == LevelFilter::Off {
+                level
+            } else {
+                level.min(stderr_level)
+            })
             .try_init();
         return Ok(());
     };
@@ -157,12 +176,13 @@ pub fn init_logging(config: &LoggingConfig, log_to_stdout: bool) -> Result<()> {
         level,
         file: Mutex::new(file),
         log_to_stdout,
+        stderr_level,
     };
 
     // 注册 logger
     match log::set_boxed_logger(Box::new(logger)) {
         Ok(()) => {
-            log::set_max_level(level);
+            log::set_max_level(level.max(stderr_level));
         }
         Err(_) => {
             eprintln!(

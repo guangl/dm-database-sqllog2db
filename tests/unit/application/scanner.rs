@@ -12,7 +12,7 @@ fn scan_files_visits_records_from_every_file() {
 
     let mut seen = 0;
     let mut stats = ErrorStats::default();
-    scan_files(&[first, second], &mut |_| seen += 1, &mut stats);
+    scan_files(&[first, second], &mut |_, _| seen += 1, &mut stats);
 
     assert_eq!(seen, 2);
     assert_eq!(stats.parse_errors, 0);
@@ -28,7 +28,7 @@ fn scan_files_skips_unopenable_file_and_continues() {
 
     let mut seen = 0;
     let mut stats = ErrorStats::default();
-    scan_files(&[missing, valid], &mut |_| seen += 1, &mut stats);
+    scan_files(&[missing, valid], &mut |_, _| seen += 1, &mut stats);
 
     assert_eq!(seen, 1, "a bad file must not hide records in later files");
     assert_eq!(stats.parse_errors, 1);
@@ -43,7 +43,7 @@ fn scan_files_skips_malformed_record_and_continues() {
 
     let mut seen = 0;
     let mut stats = ErrorStats::default();
-    scan_files(&[mixed], &mut |_| seen += 1, &mut stats);
+    scan_files(&[mixed], &mut |_, _| seen += 1, &mut stats);
 
     assert_eq!(seen, 1, "valid records after a malformed one must survive");
     assert_eq!(stats.parse_errors, 1);

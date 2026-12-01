@@ -6,16 +6,19 @@ use std::path::Path;
 
 /// Initialize console diagnostics without creating a log file.
 /// Also used by run/stats when no logging section is configured.
-pub(super) fn init_simple_logging(quiet: bool, verbose: bool) {
-    let filter = if quiet {
+pub(super) fn console_level(quiet: bool, verbose: bool) -> log::LevelFilter {
+    if quiet {
         log::LevelFilter::Error
     } else if verbose {
         log::LevelFilter::Debug
     } else {
-        log::LevelFilter::Info
-    };
+        log::LevelFilter::Warn
+    }
+}
+
+pub(super) fn init_simple_logging(filter: log::LevelFilter) {
     let _ = env_logger::Builder::from_default_env()
-        .target(env_logger::Target::Stdout)
+        .target(env_logger::Target::Stderr)
         .filter_level(filter)
         .try_init();
 }
@@ -87,10 +90,11 @@ pub(super) fn apply_output(cfg: &mut Config, output: &str) -> Result<()> {
 /// Initialize logging once CLI verbosity has been applied.
 pub(super) fn init_config_logging(cfg: &mut Config, verbose: bool, quiet: bool) -> Result<()> {
     apply_verbosity_to_config(cfg, verbose, quiet);
+    let console = console_level(quiet, verbose);
     if let Some(logging_config) = &cfg.logging {
-        crate::logging::init_logging(logging_config, false)
+        crate::logging::init_cli_logging(logging_config, console)
     } else {
-        init_simple_logging(quiet, verbose);
+        init_simple_logging(console);
         Ok(())
     }
 }

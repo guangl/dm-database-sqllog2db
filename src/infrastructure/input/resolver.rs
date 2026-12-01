@@ -18,6 +18,27 @@ impl InputResolver {
         Self { inputs }
     }
 
+    /// Avoid reading our own diagnostic logs when a directory contains them.
+    pub(crate) fn configured_files(cfg: &crate::config::Config) -> Result<Vec<PathBuf>> {
+        let mut files = Self::new(cfg.sqllog.inputs.clone()).log_files()?;
+        let diagnostic_files: Vec<_> = [
+            cfg.logging.as_ref().and_then(|log| log.file.as_ref()),
+            cfg.error.as_ref().map(|log| &log.file),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect();
+        if !diagnostic_files.is_empty() {
+            files.retain(|path| {
+                !path
+                    .canonicalize()
+                    .is_ok_and(|p| diagnostic_files.contains(&p))
+            });
+        }
+        Ok(files)
+    }
+
     /// 返回所有日志文件的路径列表（已合并去重排序）
     /// 空结果返回 Ok(空 Vec)；NoFilesFound 由 `handle_run` 层触发
     pub(crate) fn log_files(&self) -> Result<Vec<PathBuf>> {
@@ -56,28 +77,7 @@ impl InputResolver {
             // 目录：扫描所有 .log 文件
             info!("Scanning log directory: {}", path.display());
 
-            let entries = std::fs::read_dir(path).map_err(|e| {
-                Error::Parser(ParserError::ReadDirFailed {
-                    path: PathBuf::from(input),
-                    reason: e.to_string(),
-                })
-            })?;
-
-            for entry in entries {
-                let entry = entry.map_err(|e| {
-                    Error::Parser(ParserError::ReadDirFailed {
-                        path: PathBuf::from(input),
-                        reason: e.to_string(),
-                    })
-                })?;
-
-                let entry_path = entry.path();
-
-                if entry_path.is_file() && entry_path.extension().is_some_and(|ext| ext == "log") {
-                    debug!("Found log file: {}", entry_path.display());
-                    log_files.push(entry_path);
-                }
-            }
+            log_files = Self::scan_directory(path)?;
 
             if log_files.is_empty() {
                 warn!("No .log files found in directory {}", path.display());
@@ -94,6 +94,31 @@ impl InputResolver {
 
         log_files.sort();
         Ok(log_files)
+    }
+
+    fn scan_directory(root: &Path) -> Result<Vec<PathBuf>> {
+        let mut dirs = vec![root.to_path_buf()];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            let read_error = |error: std::io::Error| ParserError::ReadDirFailed {
+                path: dir.clone(),
+                reason: error.to_string(),
+            };
+            for entry in std::fs::read_dir(&dir).map_err(read_error)? {
+                let entry = entry.map_err(read_error)?;
+                let kind = entry.file_type().map_err(read_error)?;
+                let path = entry.path();
+                if kind.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "log")
+                    && (kind.is_file() || (kind.is_symlink() && path.is_file()))
+                {
+                    debug!("Found log file: {}", path.display());
+                    files.push(path);
+                }
+            }
+        }
+        Ok(files)
     }
 
     /// 使用 glob 模式扫描日志文件

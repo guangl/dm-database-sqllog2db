@@ -178,7 +178,7 @@ sqllog2db --help
 
 ## 配置
 
-所有配置段均按是否存在生效。省略 replace_parameters 不替换参数；启用时默认仅对 `SEL` 回填，可用 `tags` 指定其他日志标签。省略 logging 时日志输出到 stdout，不写日志文件，省略 exporter 不默认选择导出器。`sqllog2db init` 显式生成输入和一个导出器，可选功能以注释展示：
+所有配置段均按是否存在生效。省略 replace_parameters 不替换参数；启用时默认仅对 `SEL` 回填，可用 `tags` 指定其他日志标签。省略 logging 时警告和错误输出到 stderr，不写日志文件，省略 exporter 不默认选择导出器。`sqllog2db init` 显式生成输入和一个导出器，可选功能以注释展示：
 
 ```toml
 [sqllog]
@@ -224,7 +224,7 @@ row_group_rows = 65536
 
 - filter 统一为 include/exclude，SQL 和指标直接写入对应组。
 - replace_parameters 配置段存在即启用，删除 enable 与旧过滤字段。
-- 日志默认输出 stdout，只有填写 logging.file 才写文件。
+- 诊断信息默认输出 stderr，只有填写 logging.file 才写文件。
 - 默认不配置输入、导出器或可选功能；init 显式生成输入和 Parquet 导出配置。
 - 升级前请按[配置迁移说明](./docs/config-reference.md)调整旧配置。
 

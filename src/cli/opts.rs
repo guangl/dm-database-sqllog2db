@@ -29,7 +29,7 @@ pub struct Cli {
         long = "verbose",
         global = true,
         conflicts_with = "quiet",
-        help = "Show per-file processing details on stderr."
+        help = "Show scan details on stderr. Stats also reports full slow SQL, source file and session ID."
     )]
     pub verbose: bool,
 

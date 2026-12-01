@@ -64,7 +64,15 @@ fn dispatch() -> Result<CommandOutcome> {
         Some(cli::opts::Commands::Run { .. } | cli::opts::Commands::Stats { .. })
     );
     if needs_simple_logging {
-        init_simple_logging(cli.quiet, cli.verbose);
+        let level = if matches!(cli.command, Some(cli::opts::Commands::Init { .. }))
+            && !cli.quiet
+            && !cli.verbose
+        {
+            log::LevelFilter::Info
+        } else {
+            runtime::console_level(cli.quiet, cli.verbose)
+        };
+        init_simple_logging(level);
     }
 
     match &cli.command {
@@ -126,7 +134,13 @@ fn dispatch() -> Result<CommandOutcome> {
             apply_cli_inputs_to_config(&mut cfg, source.input.clone());
             cfg.validate_for_stats()?;
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
-            cli::stats::handle_stats(&cfg, *top, from.clone(), to.clone())?;
+            cli::stats::handle_stats_with_detail(
+                &cfg,
+                *top,
+                from.clone(),
+                to.clone(),
+                cli.verbose,
+            )?;
             Ok(CommandOutcome::Finished(0))
         }
         None => {
