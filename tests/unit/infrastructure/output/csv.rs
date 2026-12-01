@@ -263,7 +263,7 @@ fn test_csv_header_full_order() {
     exporter.finalize().unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
     let header_line = content.lines().next().unwrap();
-    let expected: Vec<&str> = FIELD_NAMES.to_vec();
+    let expected: Vec<&str> = FIELD_NAMES[..crate::pipeline::DEFAULT_FIELD_COUNT].to_vec();
     assert_eq!(header_line, expected.join(","));
 }
 
@@ -499,8 +499,8 @@ fn test_csv_all_zero_metrics_outputs_empty_columns() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    // 全量字段（FieldMask::ALL），走 writer.rs:46 全量路径
-    exporter.field_mask = FieldMask::ALL;
+    // 全量字段（FieldMask::DEFAULT），走 writer.rs:46 全量路径
+    exporter.field_mask = FieldMask::DEFAULT;
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -606,7 +606,7 @@ fn test_csv_projection_statement_appname_client_ip_tag() {
 }
 
 #[test]
-fn test_csv_projection_zero_metrics_skips_idx_11_12_13() {
+fn test_csv_projection_zero_metrics_writes_empty_fields() {
     // 覆盖 writer.rs:161/172/183 has_metrics=false 时不写 itoa 的分支（投影路径）
     use crate::pipeline::FieldMask;
 
@@ -622,14 +622,15 @@ fn test_csv_projection_zero_metrics_skips_idx_11_12_13() {
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
     exporter.normalize = false;
-    // 仅投影性能指标三列 idx=11/12/13
+    // 仅投影性能指标列
     exporter.field_mask = FieldMask::from_names(&[
         "exec_time_ms".to_string(),
+        "exec_time_us".to_string(),
         "row_count".to_string(),
         "exec_id".to_string(),
     ])
     .unwrap();
-    exporter.ordered_indices = vec![11, 12, 13];
+    exporter.ordered_indices = vec![11, 15, 12, 13];
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -639,11 +640,7 @@ fn test_csv_projection_zero_metrics_skips_idx_11_12_13() {
 
     let content = std::fs::read_to_string(&out).unwrap();
     let data_row = content.lines().nth(1).unwrap();
-    // has_metrics=false 时投影路径下三列均为空，数据行应为 ",,"
-    assert_eq!(
-        data_row, ",,",
-        "has_metrics=false 时投影路径下三列均应为空，实际: {data_row}"
-    );
+    assert_eq!(data_row, ",,,");
 }
 
 #[test]

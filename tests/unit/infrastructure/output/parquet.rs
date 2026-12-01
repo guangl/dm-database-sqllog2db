@@ -27,7 +27,7 @@ fn writes_readable_parquet_with_projection() {
         row_group_rows: 1,
     };
     let mut exporter = ParquetExporter::from_config(&config);
-    exporter.ordered_indices = vec![10, 1, 11, 14];
+    exporter.ordered_indices = vec![10, 1, 11, 14, 15];
     exporter.initialize().unwrap();
     exporter
         .export_one_normalized(&sample_record(), Some("SELECT ?"))
@@ -44,6 +44,8 @@ fn writes_readable_parquet_with_projection() {
     assert_eq!(batch.schema().field(1).name(), "ep");
     assert_eq!(batch.schema().field(2).name(), "exec_time_ms");
     assert_eq!(batch.schema().field(3).name(), "normalized_sql");
+    assert_eq!(batch.schema().field(4).name(), "exec_time_us");
+    assert!(batch.column(4).is_null(0));
     assert_ne!(
         batch
             .column(0)

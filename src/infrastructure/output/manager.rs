@@ -35,11 +35,11 @@ impl ExporterManager {
         let normalize = config.replace_parameters.is_some();
 
         let field_mask = config.output.as_ref().map_or(
-            crate::pipeline::FieldMask::ALL,
+            crate::pipeline::FieldMask::DEFAULT,
             crate::pipeline::OutputConfig::field_mask,
         );
         let ordered_indices = config.output.as_ref().map_or_else(
-            || (0..crate::pipeline::FIELD_NAMES.len()).collect(),
+            || (0..crate::pipeline::DEFAULT_FIELD_COUNT).collect(),
             crate::pipeline::OutputConfig::ordered_field_indices,
         );
 

@@ -118,31 +118,25 @@ pub(crate) fn strip_ip_prefix(ip: &str) -> &str {
     }
 }
 
-/// Saturating cast from f32 milliseconds to i64 milliseconds without precision-loss warnings
 #[inline]
-#[must_use]
 pub(crate) fn f32_ms_to_i64(ms: f32) -> i64 {
-    const MAX_I64_F64: f64 = 9_223_372_036_854_775_807.0; // i64::MAX as f64
-    const MIN_I64_F64: f64 = -9_223_372_036_854_775_808.0; // i64::MIN as f64
+    rounded_duration(f64::from(ms))
+}
 
-    if !ms.is_finite() {
-        return 0;
-    }
+#[inline]
+pub(crate) fn ms_to_us_i64(ms: f32) -> i64 {
+    rounded_duration(f64::from(ms) * 1000.0)
+}
 
-    let ms_f64 = f64::from(ms);
-    if ms_f64 > MAX_I64_F64 {
-        i64::MAX
-    } else if ms_f64 < MIN_I64_F64 {
-        i64::MIN
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "round first, then saturate to the integer export type"
+)]
+fn rounded_duration(value: f64) -> i64 {
+    if value.is_finite() {
+        value.round() as i64
     } else {
-        let clamped = ms_f64.round();
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "value is clamped to i64 range above; saturating cast (Rust 1.45+) handles boundary values correctly"
-        )]
-        {
-            clamped as i64
-        }
+        0
     }
 }
 

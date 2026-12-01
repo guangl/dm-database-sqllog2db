@@ -120,6 +120,72 @@ fn test_handle_run_empty_dir_returns_no_files_found() {
 fn test_handle_run_empty_dir_unix_behavior() {}
 
 #[test]
+fn mixed_duration_units_filter_and_export_to_csv_and_parquet() {
+    use arrow_array::Int64Array;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("mixed.log");
+    let mut input = String::new();
+    for (id, duration) in [(1, "249(us)"), (2, "250(us)"), (3, "2(ms)")] {
+        writeln!(input, "2025-01-15 10:30:28.001 (EP[0] sess:0x1 user:U trxid:{id} stmt:0x1 appname:A ip:10.0.0.1) [ORA] : SELECT {id}. EXECTIME: {duration} ROWCOUNT: 1(rows) EXEC_ID: {id}.").unwrap();
+    }
+    std::fs::write(&log, input).unwrap();
+    let csv = dir.path().join("out.csv");
+    let mut cfg = make_run_config(&log, &csv);
+    cfg.filter = Some(toml::from_str("[include]\nmin_runtime_ms = 0.25").unwrap());
+    cfg.output = Some(OutputConfig {
+        fields: Some(vec![
+            "exec_time_us".into(),
+            "exec_time_ms".into(),
+            "trx_id".into(),
+        ]),
+    });
+    cfg.validate().unwrap();
+    let interrupted = Arc::new(AtomicBool::new(false));
+    handle_run(&cfg, true, false, &interrupted).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&csv).unwrap(),
+        "exec_time_us,exec_time_ms,trx_id\n250,0,2\n2000,2,3\n"
+    );
+
+    cfg.exporter
+        .csv
+        .as_mut()
+        .unwrap()
+        .include_performance_metrics = false;
+    handle_run(&cfg, true, false, &interrupted).unwrap();
+    assert_eq!(std::fs::read_to_string(&csv).unwrap(), "trx_id\n2\n3\n");
+
+    let parquet = dir.path().join("out.parquet");
+    cfg.exporter = ExporterConfig {
+        csv: None,
+        parquet: Some(ParquetExporterConfig {
+            file: parquet.to_str().unwrap().into(),
+            ..Default::default()
+        }),
+    };
+    handle_run(&cfg, true, false, &interrupted).unwrap();
+    let batch = ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(parquet).unwrap())
+        .unwrap()
+        .build()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    for (name, expected) in [("exec_time_us", [250, 2000]), ("exec_time_ms", [0, 2])] {
+        let values = batch
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), expected.map(Some));
+    }
+}
+
+#[test]
 fn test_handle_run_multi_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let log_dir = dir.path().join("logs");

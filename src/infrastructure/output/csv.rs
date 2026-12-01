@@ -2,7 +2,7 @@
 use super::ExportStats;
 use super::Exporter;
 use super::ensure_parent_dir;
-use super::{f32_ms_to_i64, strip_ip_prefix};
+use super::{f32_ms_to_i64, ms_to_us_i64, strip_ip_prefix};
 use crate::config;
 use crate::error::{Error, ExportError, Result};
 use crate::model::LogRecord;
@@ -50,8 +50,8 @@ impl CsvExporter {
             // 典型 DaMeng SQL + 字段开销约 1–4KB；写出时的动态 reserve 兜底更长 SQL
             line_buf: Vec::with_capacity(4096),
             normalize: true,
-            field_mask: crate::pipeline::FieldMask::ALL,
-            ordered_indices: (0..crate::pipeline::FIELD_NAMES.len()).collect(),
+            field_mask: crate::pipeline::FieldMask::DEFAULT,
+            ordered_indices: (0..crate::pipeline::DEFAULT_FIELD_COUNT).collect(),
             include_performance_metrics: true,
         }
     }
@@ -79,7 +79,7 @@ impl CsvExporter {
             if idx == 14 && !self.normalize {
                 continue;
             }
-            if matches!(idx, 11..=13) && !self.include_performance_metrics {
+            if matches!(idx, 11..=13 | 15) && !self.include_performance_metrics {
                 continue;
             }
             if !first {
@@ -389,6 +389,14 @@ fn write_selected_fields(
                     line_buf.extend_from_slice(itoa_buf.format(sqllog.exec_id).as_bytes());
                 }
             }
+            15 if include_performance_metrics => {
+                sep(line_buf, &mut need_sep);
+                if has_metrics {
+                    line_buf.extend_from_slice(
+                        itoa_buf.format(ms_to_us_i64(sqllog.exectime)).as_bytes(),
+                    );
+                }
+            }
             14 if normalize => {
                 sep(line_buf, &mut need_sep);
                 if let Some(ns) = normalized_sql {
@@ -431,7 +439,7 @@ pub(in crate::infrastructure::output::csv) fn write_record_preparsed(
     if line_buf.capacity() < needed {
         line_buf.reserve(needed - line_buf.len());
     }
-    if layout.field_mask == crate::pipeline::FieldMask::ALL {
+    if layout.field_mask == crate::pipeline::FieldMask::DEFAULT {
         write_all_fields(
             itoa_buf,
             line_buf,

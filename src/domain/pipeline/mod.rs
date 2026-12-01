@@ -11,6 +11,7 @@ mod tests;
 
 pub use filters::FiltersFeature;
 pub use normalizer::NormalizeConfig;
+pub(crate) use output::DEFAULT_FIELD_COUNT;
 pub use output::{FIELD_NAMES, FieldMask, OutputConfig};
 
 pub(crate) use normalizer::compute_normalized;

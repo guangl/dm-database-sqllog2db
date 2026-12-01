@@ -67,7 +67,7 @@ fn test_normalize_config_default() {
 #[test]
 fn test_output_config_field_mask_default() {
     let cfg = OutputConfig::default();
-    assert_eq!(cfg.field_mask(), FieldMask::ALL);
+    assert_eq!(cfg.field_mask(), FieldMask::DEFAULT);
 }
 
 #[test]

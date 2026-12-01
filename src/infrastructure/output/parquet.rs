@@ -1,5 +1,7 @@
 //! Parquet row-group export.
-use super::{ExportStats, Exporter, ensure_parent_dir, f32_ms_to_i64, strip_ip_prefix};
+use super::{
+    ExportStats, Exporter, ensure_parent_dir, f32_ms_to_i64, ms_to_us_i64, strip_ip_prefix,
+};
 use crate::config::{ParquetCompression, ParquetExporterConfig};
 use crate::error::{Error, ExportError, Result};
 use crate::model::LogRecord;
@@ -25,7 +27,7 @@ impl ColumnBuffer {
     fn with_capacity(field_index: usize, capacity: usize) -> Self {
         match field_index {
             1 => Self::Int32(Vec::with_capacity(capacity)),
-            11..=13 => Self::Int64(Vec::with_capacity(capacity)),
+            11..=13 | 15 => Self::Int64(Vec::with_capacity(capacity)),
             _ => Self::Utf8(StringBuilder::with_capacity(
                 capacity,
                 capacity.saturating_mul(16),
@@ -86,8 +88,8 @@ impl ParquetExporter {
             buffered_bytes: 0,
             stats: ExportStats::new(),
             normalize: true,
-            field_mask: crate::pipeline::FieldMask::ALL,
-            ordered_indices: (0..crate::pipeline::FIELD_NAMES.len()).collect(),
+            field_mask: crate::pipeline::FieldMask::DEFAULT,
+            ordered_indices: (0..crate::pipeline::DEFAULT_FIELD_COUNT).collect(),
         }
     }
 
@@ -105,10 +107,10 @@ impl ParquetExporter {
             .map(|&idx| {
                 let data_type = match idx {
                     1 => DataType::Int32,
-                    11..=13 => DataType::Int64,
+                    11..=13 | 15 => DataType::Int64,
                     _ => DataType::Utf8,
                 };
-                let nullable = matches!(idx, 9 | 11..=14);
+                let nullable = matches!(idx, 9 | 11..=15);
                 Field::new(crate::pipeline::FIELD_NAMES[idx], data_type, nullable)
             })
             .collect::<Vec<_>>();
@@ -144,6 +146,9 @@ impl ParquetExporter {
                 (ColumnBuffer::Utf8(v), 10) => v.append_value(&sqllog.sql),
                 (ColumnBuffer::Int64(v), 11) => {
                     v.push(has_metrics.then(|| f32_ms_to_i64(sqllog.exectime)));
+                }
+                (ColumnBuffer::Int64(v), 15) => {
+                    v.push(has_metrics.then(|| ms_to_us_i64(sqllog.exectime)));
                 }
                 (ColumnBuffer::Int64(v), 12) => {
                     v.push(has_metrics.then(|| i64::from(sqllog.rowcount)));
