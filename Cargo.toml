@@ -1,12 +1,11 @@
 [package]
 name = "dm-database-sqllog2db"
-version = "3.0.2"
+version = "4.0.0"
 edition = "2024"
 rust-version = "1.95"
 authors = ["guangl <guangl@example.com>"]
 description = "高性能 CLI 工具：流式解析达梦数据库 SQL 日志并导出到 Parquet 或 CSV"
 documentation = "https://guangl.github.io/sqllog2db/"
-homepage = "https://github.com/guangl/sqllog2db"
 repository = "https://github.com/guangl/sqllog2db"
 keywords = ["cli", "dm-database", "sqllog"]
 categories = ["command-line-utilities"]
@@ -42,22 +41,15 @@ all-parsers = ["sqllog", "driver-jdbc", "driver-dm-provider"]
 name = "sqllog2db"
 path = "src/main.rs"
 
-[[bin]]
-name = "dm-sqllog2db"
-path = "src/plugin_main.rs"
-
 [dependencies]
 dm-database-driver-log = { version = "0.1.1", default-features = false, optional = true }
 dm-database-parser-sqllog = { version = "2.0.4", optional = true }
-dm-plugin-sdk = "0.4.0"
 env_logger = "0.11.10"
 log = "0.4.32"
 thiserror = "2.0.18"
 itoa = "1.0"
 
-# "string" lets the plugin entry pass its host-provided config path as a
-# runtime default value instead of a compile-time literal.
-clap = { version = "4.6.1", features = ["derive", "env", "string"] }
+clap = { version = "4.6.1", features = ["derive", "env"] }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = { version = "1.1.2", features = ["serde"] }
 ctrlc = "3"

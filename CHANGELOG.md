@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-01
+
+### Changed
+
+- `sqllog2db` 通过 `--dameng-plugin-info` 提供单文件插件 `@guangl/sqllog2db` 的元数据，支持 `dm install <可执行文件>`。已移除旧插件清单、SDK 依赖和专用二进制入口。
+
 ## [3.0.2] - 2026-10-03
 
 ### Changed
