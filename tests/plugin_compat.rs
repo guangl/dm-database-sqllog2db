@@ -17,12 +17,12 @@ fn single_file_plugin_reports_metadata_without_configuration() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", stderr_of(&output));
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, Vec::<u8>::new());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     let info: toml::Value = toml::from_str(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
     assert_eq!(info["api_version"].as_integer(), Some(1));
     assert_eq!(info["id"].as_str(), Some("@guangl/sqllog2db"));
-    assert!(!info["name"].as_str().unwrap().is_empty());
+    assert_ne!(info["name"].as_str().unwrap(), "");
     assert_eq!(
         info["description"].as_str(),
         Some(env!("CARGO_PKG_DESCRIPTION"))
