@@ -22,13 +22,13 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux-x86_64
-            artifact: sqllog2db-x86_64-linux
+            artifact: sqllog2db-x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             platform: linux-aarch64
-            artifact: sqllog2db-aarch64-linux
+            artifact: sqllog2db-aarch64-unknown-linux-gnu
           - os: macos-latest
             platform: macos-aarch64
-            artifact: sqllog2db-aarch64-macos
+            artifact: sqllog2db-aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
 
