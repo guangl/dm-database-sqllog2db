@@ -39,17 +39,27 @@ pub(super) fn apply_verbosity_to_config(cfg: &mut Config, verbose: bool, quiet: 
     }
 }
 
-/// Apply CLI --input overrides to configuration.
-/// Per D-05: CLI inputs completely replace config inputs when Some and non-empty.
-/// Some(empty vec) keeps the config value and emits a warning.
-pub(super) fn apply_cli_inputs_to_config(cfg: &mut Config, cli_inputs: Option<Vec<String>>) {
-    if let Some(inputs) = cli_inputs {
-        if inputs.is_empty() {
-            log::warn!("--input provided but empty; using config inputs");
-            return;
-        }
+/// Explicit paths replace all configured inputs.
+pub(super) fn apply_cli_inputs_to_config(cfg: &mut Config, inputs: Vec<String>) {
+    if !inputs.is_empty() {
         cfg.sqllog.inputs = inputs;
     }
+}
+
+pub(super) fn load_source(
+    source: super::opts::SourceArgs,
+) -> Result<(Config, crate::domain::time_range::TimeRange)> {
+    let mut cfg = load_config(source.config.as_deref())?;
+    let mut inputs = source.input;
+    inputs.extend(source.paths);
+    apply_cli_inputs_to_config(&mut cfg, inputs);
+    Ok((
+        cfg,
+        crate::domain::time_range::TimeRange {
+            from: source.from,
+            to: source.to,
+        },
+    ))
 }
 
 pub(super) fn load_config(config_path: Option<&str>) -> Result<Config> {

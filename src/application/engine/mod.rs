@@ -14,6 +14,7 @@ use self::prepare::{make_progress_bar, merge_trxid_prescan, resolve_input_files}
 use self::report::{RunSummary, print_run_summary, write_error_log};
 use self::sequential::run_sequential;
 use crate::config::Config;
+use crate::domain::time_range::TimeRange;
 use crate::error::{Error, ErrorStats, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,12 +33,25 @@ pub fn run(
     verbose: bool,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
+    run_with_time_range(cfg, quiet, verbose, interrupted, TimeRange::default())
+}
+
+pub(crate) fn run_with_time_range(
+    cfg: &Config,
+    quiet: bool,
+    verbose: bool,
+    interrupted: &Arc<AtomicBool>,
+    range: TimeRange,
+) -> Result<ErrorStats> {
     let total_start = Instant::now();
     let mut run_stats = ErrorStats::default();
     let (log_files, is_stdin_pipe) = resolve_input_files(cfg)?;
     let merged = merge_trxid_prescan(cfg, &log_files, is_stdin_pipe, quiet);
     let final_cfg: &Config = merged.as_ref().unwrap_or(cfg);
-    let ctx = build_run_context(final_cfg);
+    let mut ctx = build_run_context(final_cfg);
+    if range.from.is_some() || range.to.is_some() {
+        ctx.pipeline.add(Box::new(range));
+    }
     let show_progress = !quiet;
     let pb = make_progress_bar(show_progress, log_files.len());
     let console = Console {

@@ -1,3 +1,4 @@
+use super::runtime::{apply_cli_inputs_to_config, load_config};
 use super::*;
 use crate::cli::runtime::apply_verbosity_to_config;
 use crate::error::{ConfigError, ExportError, ParserError};
@@ -127,26 +128,14 @@ fn test_load_config_invalid_toml_returns_error() {
 }
 
 #[test]
-fn test_apply_cli_inputs_none_keeps_config() {
-    let mut cfg = Config::default();
-    cfg.sqllog.inputs = vec!["sqllogs".to_string()];
-    apply_cli_inputs_to_config(&mut cfg, None);
-    assert_eq!(
-        cfg.sqllog.inputs,
-        vec!["sqllogs".to_string()],
-        "None should not change config inputs"
-    );
-}
-
-#[test]
-fn test_apply_cli_inputs_some_replaces() {
+fn test_apply_cli_inputs_replace_config() {
     let mut cfg = Config::default();
     cfg.sqllog.inputs = vec!["a".to_string()];
-    apply_cli_inputs_to_config(&mut cfg, Some(vec!["b".to_string(), "c".to_string()]));
+    apply_cli_inputs_to_config(&mut cfg, vec!["b".to_string(), "c".to_string()]);
     assert_eq!(
         cfg.sqllog.inputs,
         vec!["b".to_string(), "c".to_string()],
-        "Some(non-empty) should completely replace config inputs"
+        "explicit paths should replace config inputs"
     );
 }
 
@@ -154,11 +143,11 @@ fn test_apply_cli_inputs_some_replaces() {
 fn test_apply_cli_inputs_empty_vec_keeps_config() {
     let mut cfg = Config::default();
     cfg.sqllog.inputs = vec!["x".to_string()];
-    apply_cli_inputs_to_config(&mut cfg, Some(vec![]));
+    apply_cli_inputs_to_config(&mut cfg, vec![]);
     assert_eq!(
         cfg.sqllog.inputs,
         vec!["x".to_string()],
-        "Some(empty vec) should not change config inputs"
+        "omitting paths should keep config inputs"
     );
 }
 

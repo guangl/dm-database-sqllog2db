@@ -112,6 +112,9 @@ fn plugin_completion_is_read_only_and_context_aware() {
     assert_eq!(query(&["--", "run", ""]), Vec::<String>::new());
     std::fs::write(dir.path().join("sample config.toml"), "invalid").unwrap();
     std::fs::create_dir(dir.path().join("samples")).unwrap();
+    for words in [["stats", "first.log", "sam"], ["run", "--", "sam"]] {
+        assert_eq!(query(&words), ["sample config.toml", "samples/"]);
+    }
     assert_eq!(
         query(&["run", "-c", "sam"]),
         ["sample config.toml", "samples/"]

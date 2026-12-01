@@ -7,7 +7,7 @@
 - 省略 `[replace_parameters]`：不替换参数，不输出 `normalized_sql` 列。
 - 省略 `[logging]` / `[error]`：不创建对应日志文件，诊断信息默认输出到 stderr。
 - 省略所有 `[exporter.*]`：`run` 可用 `-o result.csv` 或 `-o result.parquet` 指定导出器。独立校验导出配置时需要导出器，`stats` 无需导出器。
-- 省略 `[sqllog]`：不默认读取 sqllogs 目录；通过配置 inputs 或命令行 `--input` 提供输入。
+- 省略 `[sqllog]`：不默认读取 sqllogs 目录；通过配置 inputs、命令行位置参数或 `--input` 提供输入。
 - 省略 filter / output / stats：不附加过滤、字段投影或统计选项。统计命令自身的 top-N 等默认参数不变。
 
 `init` 生成的模板会显式配置输入和一个导出器，可选功能以注释形式展示。启用功能只需添加对应配置段，关闭则删除或注释该段；不再使用 enable 开关。
@@ -256,16 +256,11 @@ sqllog2db 提供四个子命令：
 
 **`sqllog2db validate`** — 校验配置文件。`-c` 指定配置文件路径，通过时显示 `Configuration valid.` 并返回 0，失败时输出 `[FAIL] <字段>: <原因>` 并以非零码退出。
 
-**`sqllog2db run`** — 执行日志导出。`-i` 指定输入，可重复使用。`-o` 按文件后缀选择 CSV 或 Parquet 并指定输出路径；同格式写入选项继续生效。`-c` 指定配置文件路径，`-v` 详细模式，`-q` 静默模式。
+**`sqllog2db run`** 将日志导出到 `-o` 指定的 CSV 或 Parquet 文件。后缀决定导出格式，同格式的配置选项继续生效。`--from`、`--to` 与已有导出过滤条件同时生效。
 
-**`sqllog2db stats`** — 统计分析。流式扫描日志文件，聚合慢 SQL 和高频 SQL，并直接在终端打印结果。
-- `-c` 指定配置文件路径（使用 `[sqllog]` 输入配置和 `[stats]` 统计配置）
-- `-i` 指定输入，可重复使用，覆盖配置中的输入列表。
-- `--top N`（默认 20）：每类结果显示 Top N 条记录
-- 不生成 Parquet/CSV 文件；`[exporter]` 配置对该命令不生效
+**`sqllog2db stats`** 在终端显示 `[ORA]` 记录的慢 SQL 和高频 SQL。`--top N` 指定每张榜单的条数，默认 20。`--from` 和 `--to` 分别覆盖配置中的 `[stats].from` 和 `[stats].to`。
 
-
-示例见[快速入门指南](quickstart.md)。
+两个命令都接受一个或多个路径，也可以混用位置参数和 `-i`。这些输入合在一起替换 `[sqllog].inputs`。时间边界可以只给一端，精度为日期或秒，终点包含指定的整天或整秒。[快速入门示例](quickstart.md)
 
 ### 字段顺序
 

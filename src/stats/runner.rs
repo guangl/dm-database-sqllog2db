@@ -58,7 +58,7 @@ pub(crate) fn run_stats_with_detail(cfg: &Config, top_n: u32, verbose: bool) -> 
 /// `stats` 是用户显式请求分析结果的命令，因此始终在终端展示摘要。
 fn print_stats_summary(
     slow_rows: &[aggregate::RankedSlowSql],
-    frequent_rows: &[aggregate::FrequentSqlRow],
+    frequent_rows: &[aggregate::FrequentSqlRow<f32>],
     files: &[std::path::PathBuf],
 ) {
     /// 截断过长 SQL 文本并压平换行，便于单行展示。
@@ -79,7 +79,9 @@ fn print_stats_summary(
         if let Some((idx, session)) = &entry.source {
             println!(
                 "{:>10}  {:<23}  {}",
-                row.elapsed_ms, row.timestamp, row.sql_text
+                display_ms(row.elapsed_ms),
+                row.timestamp,
+                row.sql_text
             );
             println!(
                 "            file={}  sess_id={session}",
@@ -88,7 +90,7 @@ fn print_stats_summary(
         } else {
             println!(
                 "{:>10}  {:<23}  {}",
-                row.elapsed_ms,
+                display_ms(row.elapsed_ms),
                 row.timestamp,
                 brief(&row.sql_text)
             );
@@ -102,10 +104,19 @@ fn print_stats_summary(
         println!(
             "{:>6}  {:>10}  {:>10}  {}",
             row.call_count,
-            row.avg_elapsed_ms,
-            row.max_elapsed_ms,
+            display_ms(row.avg_elapsed_ms),
+            display_ms(row.max_elapsed_ms),
             brief(&row.normalized_sql)
         );
     }
     println!();
+}
+
+/// Whole milliseconds stay compact; fractional durations show microsecond precision.
+fn display_ms(value: f32) -> String {
+    let mut text = format!("{value:.3}");
+    if text.ends_with(".000") {
+        text.truncate(text.len() - 4);
+    }
+    text
 }

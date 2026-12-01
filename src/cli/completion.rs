@@ -39,14 +39,14 @@ fn candidates(mut command: Command, words: &[String]) -> Vec<String> {
         if let Some(sub) = command.find_subcommand(word).cloned() {
             command = sub;
             position = 1;
-        } else {
-            if let Some(arg) = command
-                .get_positionals()
-                .find(|arg| arg.get_index() == Some(position))
-            {
-                used.insert(arg.get_id().to_string());
+        } else if let Some(arg) = command
+            .get_positionals()
+            .find(|arg| arg.get_index() == Some(position))
+        {
+            used.insert(arg.get_id().to_string());
+            if !matches!(arg.get_action(), clap::ArgAction::Append) {
+                position += 1;
             }
-            position += 1;
         }
     }
     if let Some(arg) = pending {
@@ -89,12 +89,13 @@ fn candidates(mut command: Command, words: &[String]) -> Vec<String> {
             result.push(sub.get_name().to_owned());
             result.extend(sub.get_visible_aliases().map(str::to_owned));
         }
-        if let Some(arg) = command
+    }
+    if (!flags || !current.starts_with('-'))
+        && let Some(arg) = command
             .get_positionals()
             .find(|arg| arg.get_index() == Some(position))
-        {
-            result.extend(values(arg, current));
-        }
+    {
+        result.extend(values(arg, current));
     }
     result.retain(|value| value.starts_with(current) && !value.chars().any(char::is_control));
     result.sort();
@@ -103,7 +104,7 @@ fn candidates(mut command: Command, words: &[String]) -> Vec<String> {
 }
 fn values(arg: &Arg, prefix: &str) -> Vec<String> {
     let id = arg.get_id().as_str();
-    let mut result = if matches!(id, "config" | "input" | "output") {
+    let mut result = if matches!(id, "config" | "input" | "paths" | "output") {
         paths(prefix)
     } else {
         arg.get_possible_values()

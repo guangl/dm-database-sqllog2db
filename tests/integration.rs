@@ -2981,3 +2981,115 @@ fn nested_logs_produce_clean_reports_and_traceable_slow_sql() {
         "已打开 1 个文件，已解析 3 条记录，其中 [ORA] 为 0 条。"
     );
 }
+
+#[test]
+fn export_and_stats_share_inclusive_windows_and_accept_multiple_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = |ts: &str, sql: &str, elapsed: &str| {
+        format!(
+            "{ts} (EP[0] sess:0x01 user:U trxid:1 stmt:0x01 appname:A ip:10.0.0.1) [ORA] : {sql}. EXECTIME: {elapsed} ROWCOUNT: 1(rows) EXEC_ID: 1.\n"
+        )
+    };
+    std::fs::write(
+        dir.path().join("first.log"),
+        [
+            record("2026-11-30 23:59:59.999", "SELECT prior_day", "99(ms)"),
+            record("2026-12-01 00:00:00.000", "SELECT morning", "12(ms)"),
+            record(
+                "2026-12-01 23:59:59.000",
+                "SELECT 1 FROM evening",
+                "120(us)",
+            ),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("second.log"),
+        [
+            record(
+                "2026-12-01 23:59:59.999",
+                "SELECT 2 FROM evening",
+                "480(us)",
+            ),
+            record("2026-12-02 00:00:00.000", "SELECT next_day", "98(ms)"),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let invoke = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+            .current_dir(dir.path())
+            .env_remove("SQLLOG2DB_CONFIG")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (start, end, full_day) in [
+        ("2026-12-01", "2026-12-01", true),
+        ("2026-12-01 23:59:59", "2026-12-01 23:59:59", false),
+    ] {
+        let stats = invoke(&[
+            "stats",
+            "first.log",
+            "second.log",
+            "--from",
+            start,
+            "--to",
+            end,
+        ]);
+        assert!(stats.status.success(), "{stats:?}");
+        let report = String::from_utf8(stats.stdout).unwrap();
+        let export = invoke(&[
+            "run",
+            "-i",
+            "first.log",
+            "second.log",
+            "--from",
+            start,
+            "--to",
+            end,
+            "-o",
+            "out.csv",
+        ]);
+        assert!(export.status.success(), "{export:?}");
+        let csv = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+        for text in [&report, &csv] {
+            assert!(
+                text.contains("SELECT 1 FROM evening") && text.contains("SELECT 2 FROM evening"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("prior_day") && !text.contains("next_day"),
+                "{text}"
+            );
+            assert_eq!(text.contains("SELECT morning"), full_day);
+        }
+        let columns: Vec<_> = report.split_whitespace().collect();
+        assert!(
+            columns
+                .windows(3)
+                .any(|cols| cols == ["2", "0.300", "0.480"]),
+            "{report}"
+        );
+        assert!(columns.contains(&"0.120"), "{report}");
+        if full_day {
+            assert!(columns.contains(&"12"), "{report}");
+        }
+    }
+}
+
+#[test]
+fn invalid_export_window_fails_before_writing_output() {
+    let dir = tempfile::tempdir().unwrap();
+    for (from, to) in [("2026-12-02", "2026-12-01"), ("2026-02-29", "2026-03-01")] {
+        assert_cmd::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+            .current_dir(dir.path())
+            .env_remove("SQLLOG2DB_CONFIG")
+            .args(["run", "--from", from, "--to", to, "-o", "invalid.csv"])
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains("--from"));
+        assert!(!dir.path().join("invalid.csv").exists());
+    }
+}
