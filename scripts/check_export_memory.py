@@ -24,10 +24,10 @@ LINE = (
     b"WHERE id=1 AND status='active'. EXECTIME: 13(ms) ROWCOUNT: 1(rows) EXEC_ID: 1.\n"
 )
 MIB = 1024 * 1024
-HEADER = b"ts,ep,sess_id,thrd_id,username,trx_id,statement,appname,client_ip,tag,sql,exec_time_ms,row_count,exec_id\n"
+HEADER = b"ts,ep,sess_id,thrd_id,username,trx_id,statement,appname,client_ip,tag,sql,exec_time_ms,row_count,exec_id,exec_time_us\n"
 CSV_ROW = (
     b'2025-01-15 10:30:28.001,0,0x1,,BENCH,1,0x1,BenchApp,10.0.0.1,SEL,'
-    b'"SELECT col1, col2 FROM bench_table WHERE id=1 AND status=\'active\'. ",13,1,1\n'
+    b'"SELECT col1, col2 FROM bench_table WHERE id=1 AND status=\'active\'. ",13,1,1,\n'
 )
 def expected_csv_digest(rows):
     hasher = hashlib.sha256(HEADER)

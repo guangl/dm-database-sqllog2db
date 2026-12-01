@@ -502,6 +502,8 @@ dependencies = [
 [[package]]
 name = "dm-database-parser-sqllog"
 version = "3.0.0-dev.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45a7577b83f48351dd56a1b304653e383ff3e3f11bb2e34d92d136ff34b7a6f7"
 dependencies = [
  "atoi",
  "encoding",
