@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- 支持开启 `EXECTIME_PREC_FLAG` 后生成的微秒 SQL 日志。CSV 和 Parquet 可通过 `output.fields` 选择整数微秒列 `exec_time_us`，默认导出列及 `min_runtime_ms` 的毫秒单位保持兼容。
+- 支持开启 `EXECTIME_PREC_FLAG` 后生成的微秒 SQL 日志。CSV 和 Parquet 默认按每条日志的原始单位写入 `exec_time_ms` 或 `exec_time_us`，另一列为空。`min_runtime_ms` 仍使用毫秒。
 
 ## [3.0.2] - 2026-10-03
 

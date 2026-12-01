@@ -1,7 +1,5 @@
 //! Parquet row-group export.
-use super::{
-    ExportStats, Exporter, ensure_parent_dir, f32_ms_to_i64, ms_to_us_i64, strip_ip_prefix,
-};
+use super::{ExportStats, Exporter, ensure_parent_dir, strip_ip_prefix};
 use crate::config::{ParquetCompression, ParquetExporterConfig};
 use crate::error::{Error, ExportError, Result};
 use crate::model::LogRecord;
@@ -88,8 +86,8 @@ impl ParquetExporter {
             buffered_bytes: 0,
             stats: ExportStats::new(),
             normalize: true,
-            field_mask: crate::pipeline::FieldMask::DEFAULT,
-            ordered_indices: (0..crate::pipeline::DEFAULT_FIELD_COUNT).collect(),
+            field_mask: crate::pipeline::FieldMask::ALL,
+            ordered_indices: (0..crate::pipeline::FIELD_NAMES.len()).collect(),
         }
     }
 
@@ -145,10 +143,10 @@ impl ParquetExporter {
                 (ColumnBuffer::Utf8(v), 9) => v.append_option(sqllog.tag.as_deref()),
                 (ColumnBuffer::Utf8(v), 10) => v.append_value(&sqllog.sql),
                 (ColumnBuffer::Int64(v), 11) => {
-                    v.push(has_metrics.then(|| f32_ms_to_i64(sqllog.exectime)));
+                    v.push(sqllog.exec_time_ms());
                 }
                 (ColumnBuffer::Int64(v), 15) => {
-                    v.push(has_metrics.then(|| ms_to_us_i64(sqllog.exectime)));
+                    v.push(sqllog.exec_time_us());
                 }
                 (ColumnBuffer::Int64(v), 12) => {
                     v.push(has_metrics.then(|| i64::from(sqllog.rowcount)));

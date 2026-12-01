@@ -120,6 +120,54 @@ fn test_handle_run_empty_dir_returns_no_files_found() {
 fn test_handle_run_empty_dir_unix_behavior() {}
 
 #[test]
+fn default_csv_preserves_source_duration_and_unit() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("input.log");
+    let csv = dir.path().join("out.csv");
+    let cfg = make_run_config(&log, &csv);
+    let interrupted = Arc::new(AtomicBool::new(false));
+
+    for cases in [
+        vec![("0(ms)", "0", ""), ("250(ms)", "250", "")],
+        vec![
+            ("0(us)", "", "0"),
+            ("9007199254740993(us)", "", "9007199254740993"),
+        ],
+        vec![("2(ms)", "2", ""), ("2000(us)", "", "2000"), ("", "", "")],
+    ] {
+        let mut input = String::new();
+        for (duration, _, _) in &cases {
+            write!(input, "2025-01-15 10:30:28.001 (EP[0] sess:0x1 user:U trxid:1 stmt:0x1 appname:A ip:10.0.0.1) [ORA] : SELECT 1.").unwrap();
+            if !duration.is_empty() {
+                write!(input, " EXECTIME: {duration}").unwrap();
+            }
+            input.push_str(" ROWCOUNT: 0(rows) EXEC_ID: 0.\n");
+        }
+        std::fs::write(&log, input).unwrap();
+        handle_run(&cfg, true, false, &interrupted).unwrap();
+        let content = std::fs::read_to_string(&csv).unwrap();
+        let mut rows = content.lines();
+        let header: Vec<_> = rows.next().unwrap().split(',').collect();
+        let ms = header
+            .iter()
+            .position(|&field| field == "exec_time_ms")
+            .unwrap();
+        let us = header
+            .iter()
+            .position(|&field| field == "exec_time_us")
+            .unwrap();
+        for (_, expected_ms, expected_us) in cases {
+            let row: Vec<_> = rows.next().unwrap().split(',').collect();
+            assert_eq!(row.len(), header.len());
+            assert_eq!((row[ms], row[us]), (expected_ms, expected_us));
+        }
+        assert!(rows.next().is_none());
+    }
+}
+
+#[test]
 fn mixed_duration_units_filter_and_export_to_csv_and_parquet() {
     use arrow_array::Int64Array;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -147,7 +195,7 @@ fn mixed_duration_units_filter_and_export_to_csv_and_parquet() {
     handle_run(&cfg, true, false, &interrupted).unwrap();
     assert_eq!(
         std::fs::read_to_string(&csv).unwrap(),
-        "exec_time_us,exec_time_ms,trx_id\n250,0,2\n2000,2,3\n"
+        "exec_time_us,exec_time_ms,trx_id\n250,,2\n,2,3\n"
     );
 
     cfg.exporter
@@ -158,6 +206,7 @@ fn mixed_duration_units_filter_and_export_to_csv_and_parquet() {
     handle_run(&cfg, true, false, &interrupted).unwrap();
     assert_eq!(std::fs::read_to_string(&csv).unwrap(), "trx_id\n2\n3\n");
 
+    cfg.output = None;
     let parquet = dir.path().join("out.parquet");
     cfg.exporter = ExporterConfig {
         csv: None,
@@ -174,14 +223,17 @@ fn mixed_duration_units_filter_and_export_to_csv_and_parquet() {
         .next()
         .unwrap()
         .unwrap();
-    for (name, expected) in [("exec_time_us", [250, 2000]), ("exec_time_ms", [0, 2])] {
+    for (name, expected) in [
+        ("exec_time_us", [Some(250), None]),
+        ("exec_time_ms", [None, Some(2)]),
+    ] {
         let values = batch
             .column_by_name(name)
             .unwrap()
             .as_any()
             .downcast_ref::<Int64Array>()
             .unwrap();
-        assert_eq!(values.iter().collect::<Vec<_>>(), expected.map(Some));
+        assert_eq!(values.iter().collect::<Vec<_>>(), expected);
     }
 }
 
@@ -2107,7 +2159,12 @@ fn test_cli_run_csv_output_header_and_row_count() {
 
     let content = std::fs::read_to_string(&csv_file).unwrap();
     let mut lines = content.lines();
-    let expected_header = dm_database_sqllog2db::pipeline::FIELD_NAMES[..14].join(",");
+    let expected_header = dm_database_sqllog2db::pipeline::FIELD_NAMES
+        .iter()
+        .copied()
+        .filter(|&name| name != "normalized_sql")
+        .collect::<Vec<_>>()
+        .join(",");
     assert_eq!(
         lines.next().unwrap(),
         expected_header,

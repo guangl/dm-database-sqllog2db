@@ -93,6 +93,24 @@ fn test_csv_export_with_normalized() {
 }
 
 #[test]
+fn append_to_legacy_header_leaves_file_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.csv");
+    let legacy = crate::pipeline::FIELD_NAMES[..15].join(",") + "\n";
+    std::fs::write(&path, &legacy).unwrap();
+    let mut exporter = CsvExporter::new(&path);
+    exporter.write_mode = super::WriteMode::Append;
+    assert!(
+        exporter
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("existing CSV header")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+}
+
+#[test]
 fn test_csv_append_mode() {
     let dir = tempfile::TempDir::new().unwrap();
     let logfile = dir.path().join("test.log");
@@ -258,12 +276,12 @@ fn test_csv_header_full_order() {
     let path = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&path);
     exporter.normalize = true;
-    // ordered_indices 默认全量 [0..14]，无需修改
+    // ordered_indices 默认全量 [0..16)，无需修改
     exporter.initialize().unwrap();
     exporter.finalize().unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
     let header_line = content.lines().next().unwrap();
-    let expected: Vec<&str> = FIELD_NAMES[..crate::pipeline::DEFAULT_FIELD_COUNT].to_vec();
+    let expected: Vec<&str> = FIELD_NAMES.to_vec();
     assert_eq!(header_line, expected.join(","));
 }
 
@@ -499,8 +517,8 @@ fn test_csv_all_zero_metrics_outputs_empty_columns() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    // 全量字段（FieldMask::DEFAULT），走 writer.rs:46 全量路径
-    exporter.field_mask = FieldMask::DEFAULT;
+    // 全量字段（FieldMask::ALL），走 writer.rs:46 全量路径
+    exporter.field_mask = FieldMask::ALL;
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -606,7 +624,7 @@ fn test_csv_projection_statement_appname_client_ip_tag() {
 }
 
 #[test]
-fn test_csv_projection_zero_metrics_writes_empty_fields() {
+fn test_csv_projection_preserves_explicit_zero_ms() {
     // 覆盖 writer.rs:161/172/183 has_metrics=false 时不写 itoa 的分支（投影路径）
     use crate::pipeline::FieldMask;
 
@@ -640,7 +658,7 @@ fn test_csv_projection_zero_metrics_writes_empty_fields() {
 
     let content = std::fs::read_to_string(&out).unwrap();
     let data_row = content.lines().nth(1).unwrap();
-    assert_eq!(data_row, ",,,");
+    assert_eq!(data_row, "0,,,");
 }
 
 #[test]

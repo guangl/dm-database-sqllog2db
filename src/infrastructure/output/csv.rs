@@ -2,12 +2,12 @@
 use super::ExportStats;
 use super::Exporter;
 use super::ensure_parent_dir;
-use super::{f32_ms_to_i64, ms_to_us_i64, strip_ip_prefix};
+use super::strip_ip_prefix;
 use crate::config;
 use crate::error::{Error, ExportError, Result};
 use crate::model::LogRecord;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +50,8 @@ impl CsvExporter {
             // 典型 DaMeng SQL + 字段开销约 1–4KB；写出时的动态 reserve 兜底更长 SQL
             line_buf: Vec::with_capacity(4096),
             normalize: true,
-            field_mask: crate::pipeline::FieldMask::DEFAULT,
-            ordered_indices: (0..crate::pipeline::DEFAULT_FIELD_COUNT).collect(),
+            field_mask: crate::pipeline::FieldMask::ALL,
+            ordered_indices: (0..crate::pipeline::FIELD_NAMES.len()).collect(),
             include_performance_metrics: true,
         }
     }
@@ -116,7 +116,11 @@ fn open_for_write(path: &Path, write_mode: WriteMode) -> Result<(File, bool)> {
     let append_mode = write_mode == WriteMode::Append;
 
     let file = if append_mode {
-        OpenOptions::new().create(true).append(true).open(path)
+        OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)
     } else {
         OpenOptions::new()
             .create(true)
@@ -146,10 +150,34 @@ impl Exporter for CsvExporter {
         // If metadata() fails (e.g. /dev/null), write the header to be safe.
         let file_is_empty = file.metadata().map_or(true, |meta| meta.len() == 0);
 
+        let header = self.build_header();
+        if append_mode && !file_is_empty {
+            let mut existing = Vec::new();
+            BufReader::new(&file)
+                .take(header.len() as u64 + 1)
+                .read_until(b'\n', &mut existing)
+                .map_err(|e| {
+                    Error::Export(ExportError::WriteFailed {
+                        path: current_path.clone(),
+                        reason: format!("read CSV header failed: {e}"),
+                    })
+                })?;
+            if existing
+                .strip_suffix(b"\r\n")
+                .or_else(|| existing.strip_suffix(b"\n"))
+                != header.strip_suffix(b"\n")
+            {
+                return Err(Error::Export(ExportError::WriteFailed {
+                    path: current_path,
+                    reason:
+                        "existing CSV header differs from export columns; use a new output file"
+                            .into(),
+                }));
+            }
+        }
         let mut writer = BufWriter::with_capacity(1024 * 1024, file);
 
         if !append_mode || file_is_empty {
-            let header = self.build_header();
             writer.write_all(&header).map_err(|e| {
                 Error::Export(ExportError::WriteFailed {
                     path: current_path,
@@ -279,14 +307,16 @@ fn write_all_fields(
     line_buf.push(b'"');
     if include_performance_metrics {
         line_buf.push(b',');
+        if let Some(ms) = sqllog.exec_time_ms() {
+            line_buf.extend_from_slice(itoa_buf.format(ms).as_bytes());
+        }
+        line_buf.push(b',');
         if sqllog.exec_id != 0 || sqllog.exectime > 0.0 || sqllog.rowcount != 0 {
-            line_buf.extend_from_slice(itoa_buf.format(f32_ms_to_i64(sqllog.exectime)).as_bytes());
-            line_buf.push(b',');
             line_buf.extend_from_slice(itoa_buf.format(i64::from(sqllog.rowcount)).as_bytes());
             line_buf.push(b',');
             line_buf.extend_from_slice(itoa_buf.format(sqllog.exec_id).as_bytes());
         } else {
-            line_buf.extend_from_slice(b",,");
+            line_buf.push(b',');
         }
     }
     if normalize {
@@ -295,6 +325,12 @@ fn write_all_fields(
             line_buf.push(b'"');
             write_csv_escaped(line_buf, ns.as_bytes());
             line_buf.push(b'"');
+        }
+    }
+    if include_performance_metrics {
+        line_buf.push(b',');
+        if let Some(us) = sqllog.exec_time_us() {
+            line_buf.extend_from_slice(itoa_buf.format(us).as_bytes());
         }
     }
 }
@@ -370,10 +406,8 @@ fn write_selected_fields(
             }
             11 if include_performance_metrics => {
                 sep(line_buf, &mut need_sep);
-                if has_metrics {
-                    line_buf.extend_from_slice(
-                        itoa_buf.format(f32_ms_to_i64(sqllog.exectime)).as_bytes(),
-                    );
+                if let Some(value) = sqllog.exec_time_ms() {
+                    line_buf.extend_from_slice(itoa_buf.format(value).as_bytes());
                 }
             }
             12 if include_performance_metrics => {
@@ -391,10 +425,8 @@ fn write_selected_fields(
             }
             15 if include_performance_metrics => {
                 sep(line_buf, &mut need_sep);
-                if has_metrics {
-                    line_buf.extend_from_slice(
-                        itoa_buf.format(ms_to_us_i64(sqllog.exectime)).as_bytes(),
-                    );
+                if let Some(value) = sqllog.exec_time_us() {
+                    line_buf.extend_from_slice(itoa_buf.format(value).as_bytes());
                 }
             }
             14 if normalize => {
@@ -439,7 +471,13 @@ pub(in crate::infrastructure::output::csv) fn write_record_preparsed(
     if line_buf.capacity() < needed {
         line_buf.reserve(needed - line_buf.len());
     }
-    if layout.field_mask == crate::pipeline::FieldMask::DEFAULT {
+    if layout.field_mask == crate::pipeline::FieldMask::ALL
+        && layout
+            .ordered_indices
+            .iter()
+            .copied()
+            .eq(0..crate::pipeline::FIELD_NAMES.len())
+    {
         write_all_fields(
             itoa_buf,
             line_buf,

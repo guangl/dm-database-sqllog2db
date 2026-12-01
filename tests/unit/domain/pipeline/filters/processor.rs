@@ -15,6 +15,7 @@ fn make_record(username: &str, client_ip: &str, trxid: &str, tag: Option<&str>) 
         appname: "app".to_string(),
         client_ip: client_ip.to_string(),
         sql: "SELECT 1".to_string(),
+        source_duration: None,
         exectime: 100.0,
         rowcount: 1,
         exec_id: 1,

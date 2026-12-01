@@ -29,7 +29,7 @@ pub(super) fn build_run_context(cfg: &Config) -> RunContext<'_> {
     let field_mask = cfg
         .output
         .as_ref()
-        .map_or(FieldMask::DEFAULT, OutputConfig::field_mask);
+        .map_or(FieldMask::ALL, OutputConfig::field_mask);
     let do_normalize = field_mask.includes_normalized_sql() && cfg.replace_parameters.is_some();
     let normalize_tags = cfg
         .replace_parameters

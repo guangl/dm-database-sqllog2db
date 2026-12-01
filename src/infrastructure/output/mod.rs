@@ -123,16 +123,11 @@ pub(crate) fn f32_ms_to_i64(ms: f32) -> i64 {
     rounded_duration(f64::from(ms))
 }
 
-#[inline]
-pub(crate) fn ms_to_us_i64(ms: f32) -> i64 {
-    rounded_duration(f64::from(ms) * 1000.0)
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     reason = "round first, then saturate to the integer export type"
 )]
-fn rounded_duration(value: f64) -> i64 {
+pub(crate) fn rounded_duration(value: f64) -> i64 {
     if value.is_finite() {
         value.round() as i64
     } else {

@@ -1,7 +1,7 @@
 //! Adapter for the feature-selected DM driver log formats.
 
 use super::{InputParseError, RecordIterator};
-use crate::model::LogRecord;
+use crate::model::{LogRecord, SourceDuration};
 #[cfg(feature = "driver-jdbc")]
 use dm_database_driver_log::JdbcEvent;
 use dm_database_driver_log::{LogEvent, LogParserBuilder, ParseError};
@@ -50,6 +50,10 @@ fn jdbc_to_model(event: &JdbcEvent) -> LogRecord {
         client_ip: String::new(),
         sql: event.raw.clone(),
         exectime: f64_to_f32_ms(event.used_time_ms),
+        source_duration: event
+            .used_time_ms
+            .filter(|ms| ms.is_finite())
+            .map(|ms| SourceDuration::Milliseconds(crate::exporter::rounded_duration(ms))),
         rowcount: 0,
         exec_id,
     }
@@ -78,6 +82,10 @@ fn provider_to_model(event: &dm_database_driver_log::DmProviderEvent) -> LogReco
         client_ip: String::new(),
         sql: event.sql.clone().unwrap_or_else(|| event.raw.clone()),
         exectime: f64_to_f32_ms(event.used_time_ms),
+        source_duration: event
+            .used_time_ms
+            .filter(|ms| ms.is_finite())
+            .map(|ms| SourceDuration::Milliseconds(crate::exporter::rounded_duration(ms))),
         rowcount: 0,
         exec_id,
     }

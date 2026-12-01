@@ -67,7 +67,7 @@ fn test_normalize_config_default() {
 #[test]
 fn test_output_config_field_mask_default() {
     let cfg = OutputConfig::default();
-    assert_eq!(cfg.field_mask(), FieldMask::DEFAULT);
+    assert_eq!(cfg.field_mask(), FieldMask::ALL);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn test_output_config_ordered_indices_preserves_user_order() {
 fn test_output_config_ordered_indices_none_returns_all() {
     let cfg = OutputConfig::default();
     let indices = cfg.ordered_field_indices();
-    assert_eq!(indices, (0..15_usize).collect::<Vec<_>>());
+    assert_eq!(indices, (0..FIELD_NAMES.len()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -104,8 +104,8 @@ fn test_output_config_ordered_indices_empty_equals_all() {
         fields: Some(vec![]),
     };
     let indices = cfg.ordered_field_indices();
-    assert_eq!(indices.len(), 15);
-    assert_eq!(indices, (0..15_usize).collect::<Vec<_>>());
+    assert_eq!(indices.len(), FIELD_NAMES.len());
+    assert_eq!(indices, (0..FIELD_NAMES.len()).collect::<Vec<_>>());
 }
 
 #[test]

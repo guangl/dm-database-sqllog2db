@@ -115,7 +115,7 @@ pub struct CsvExporterConfig {
     pub overwrite: bool,
     #[serde(default)]
     pub append: bool,
-    /// 关闭时跳过 `parse_performance_metrics()`，CSV 省略 `exectime/rowcount/exec_id` 三列。
+    /// 关闭时 CSV 省略毫秒、微秒、行数和执行 ID 列。
     #[serde(default = "default_true")]
     pub include_performance_metrics: bool,
 }
