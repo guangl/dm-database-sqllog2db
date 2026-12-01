@@ -3,31 +3,32 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
+use crate::domain::time_range::TimeRange;
 use crate::model::LogRecord;
 
 /// 慢 SQL 输出行（终端展示）
 #[derive(Debug, Clone)]
-pub struct SlowSqlRow {
+pub struct SlowSqlRow<T = i64> {
     pub sql_text: String,
-    pub elapsed_ms: i64,
+    pub elapsed_ms: T,
     pub timestamp: String,
 }
 
 pub(super) struct RankedSlowSql {
-    pub row: SlowSqlRow,
+    pub row: SlowSqlRow<f32>,
     pub source: Option<(usize, String)>,
 }
 
 /// 高频 SQL 输出行（终端展示）
 #[derive(Debug, Clone)]
-pub struct FrequentSqlRow {
+pub struct FrequentSqlRow<T = i64> {
     pub normalized_sql: String,
     pub call_count: u64,
-    pub avg_elapsed_ms: i64,
-    pub max_elapsed_ms: i64,
+    pub avg_elapsed_ms: T,
+    pub max_elapsed_ms: T,
 }
 
-/// 慢 SQL 堆条目（内部使用，`f32` 保留精度，展示前用 `f32_ms_to_i64` 转换）
+/// 慢 SQL 堆条目（毫秒，保留小数）
 #[derive(Debug)]
 struct SlowSqlEntry {
     sql_text: String,
@@ -72,8 +73,7 @@ pub struct StatsAccumulator {
     slow_heap: BinaryHeap<Reverse<SlowSqlEntry>>,
     freq_map: HashMap<String, AggState>,
     top_n: usize,
-    from: Option<String>,
-    to: Option<String>,
+    range: TimeRange,
 }
 
 impl StatsAccumulator {
@@ -91,8 +91,7 @@ impl StatsAccumulator {
             slow_heap: BinaryHeap::new(),
             freq_map: HashMap::new(),
             top_n: top_n as usize,
-            from,
-            to,
+            range: TimeRange { from, to },
         }
     }
 
@@ -109,7 +108,7 @@ impl StatsAccumulator {
             return;
         }
         self.ora += 1;
-        if !self.in_range(&record.ts) {
+        if !self.range.contains(&record.ts) {
             return;
         }
         self.push_slow(record, file_index);
@@ -125,27 +124,6 @@ impl StatsAccumulator {
         if record.exectime > freq_state.max_elapsed {
             freq_state.max_elapsed = record.exectime;
         }
-    }
-
-    /// 检查 `ts` 是否在 `[from, to]` 时间范围内（字符串前缀截取比较，零分配）。
-    fn in_range(&self, ts: &str) -> bool {
-        if let Some(from) = &self.from {
-            if ts.len() < from.len() {
-                return false;
-            }
-            if &ts[..from.len()] < from.as_str() {
-                return false;
-            }
-        }
-        if let Some(to) = &self.to {
-            if ts.len() < to.len() {
-                return false;
-            }
-            if &ts[..to.len()] > to.as_str() {
-                return false;
-            }
-        }
-        true
     }
 
     /// 推入慢 SQL 条目到最小堆，维护堆大小 ≤ `top_n`。
@@ -169,11 +147,30 @@ impl StatsAccumulator {
     /// 消费聚合器，返回慢 SQL 行（按 elapsed 降序）与高频 SQL 行（按 `call_count` 降序）。
     #[must_use]
     pub fn into_results(self) -> (Vec<SlowSqlRow>, Vec<FrequentSqlRow>) {
+        // Keep the integer-millisecond representation of the original library API.
+        use crate::exporter::f32_ms_to_i64;
         let (slow, frequent) = self.into_ranked_results();
-        (slow.into_iter().map(|entry| entry.row).collect(), frequent)
+        let slow = slow
+            .into_iter()
+            .map(|entry| SlowSqlRow {
+                sql_text: entry.row.sql_text,
+                elapsed_ms: f32_ms_to_i64(entry.row.elapsed_ms),
+                timestamp: entry.row.timestamp,
+            })
+            .collect();
+        let frequent = frequent
+            .into_iter()
+            .map(|row| FrequentSqlRow {
+                normalized_sql: row.normalized_sql,
+                call_count: row.call_count,
+                avg_elapsed_ms: f32_ms_to_i64(row.avg_elapsed_ms),
+                max_elapsed_ms: f32_ms_to_i64(row.max_elapsed_ms),
+            })
+            .collect();
+        (slow, frequent)
     }
 
-    pub(super) fn into_ranked_results(self) -> (Vec<RankedSlowSql>, Vec<FrequentSqlRow>) {
+    pub(super) fn into_ranked_results(self) -> (Vec<RankedSlowSql>, Vec<FrequentSqlRow<f32>>) {
         let slow_rows = build_slow_rows(self.slow_heap);
         let freq_rows = build_freq_rows(self.freq_map, self.top_n);
         (slow_rows, freq_rows)
@@ -188,7 +185,7 @@ fn build_slow_rows(heap: BinaryHeap<Reverse<SlowSqlEntry>>) -> Vec<RankedSlowSql
             source: entry.source,
             row: SlowSqlRow {
                 sql_text: entry.sql_text,
-                elapsed_ms: crate::exporter::f32_ms_to_i64(entry.elapsed_ms),
+                elapsed_ms: entry.elapsed_ms,
                 timestamp: entry.timestamp,
             },
         })
@@ -196,8 +193,8 @@ fn build_slow_rows(heap: BinaryHeap<Reverse<SlowSqlEntry>>) -> Vec<RankedSlowSql
 }
 
 /// 从 `HashMap` 构建高频 SQL 行，排序并截断到 `top_n`。
-fn build_freq_rows(freq_map: HashMap<String, AggState>, top_n: usize) -> Vec<FrequentSqlRow> {
-    let mut rows: Vec<FrequentSqlRow> = freq_map
+fn build_freq_rows(freq_map: HashMap<String, AggState>, top_n: usize) -> Vec<FrequentSqlRow<f32>> {
+    let mut rows: Vec<FrequentSqlRow<f32>> = freq_map
         .into_iter()
         .map(|(normalized_sql, state)| {
             // f64 -> f32 精度在此为有意舍入（ms 级精度已足够），抑制 clippy 截断警告
@@ -213,8 +210,8 @@ fn build_freq_rows(freq_map: HashMap<String, AggState>, top_n: usize) -> Vec<Fre
             FrequentSqlRow {
                 normalized_sql,
                 call_count: state.call_count,
-                avg_elapsed_ms: crate::exporter::f32_ms_to_i64(avg_f32),
-                max_elapsed_ms: crate::exporter::f32_ms_to_i64(state.max_elapsed),
+                avg_elapsed_ms: avg_f32,
+                max_elapsed_ms: state.max_elapsed,
             }
         })
         .collect();

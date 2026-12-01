@@ -10,8 +10,7 @@ pub mod validate;
 use crate::cli::{
     self as cli,
     runtime::{
-        apply_cli_inputs_to_config, format_error_output, format_validate_error,
-        init_config_logging, init_simple_logging, load_config,
+        format_error_output, format_validate_error, init_config_logging, init_simple_logging,
     },
 };
 use crate::error::{Error, ErrorStats, Result};
@@ -75,25 +74,30 @@ fn dispatch() -> Result<CommandOutcome> {
         init_simple_logging(level);
     }
 
-    match &cli.command {
+    match cli.command {
         Some(cli::opts::Commands::Init {
             output,
             force,
             interactive,
         }) => {
-            if *interactive {
-                cli::init::handle_init_interactive(output, *force)?;
+            if interactive {
+                cli::init::handle_init_interactive(&output, force)?;
             } else {
-                cli::init::handle_init(output, *force)?;
+                cli::init::handle_init(&output, force)?;
             }
             Ok(CommandOutcome::Finished(0))
         }
         Some(cli::opts::Commands::Run { source, output }) => {
-            let mut cfg = load_config(source.config.as_deref())?;
-            apply_cli_inputs_to_config(&mut cfg, source.input.clone());
+            let (mut cfg, range) = runtime::load_source(source)?;
             if let Some(output) = output {
-                runtime::apply_output(&mut cfg, output)?;
+                runtime::apply_output(&mut cfg, &output)?;
             }
+            crate::domain::time_range::validate_bounds(
+                range.from.as_deref(),
+                range.to.as_deref(),
+                "--from",
+                "--to",
+            )?;
             cfg.validate()?;
 
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
@@ -112,11 +116,12 @@ fn dispatch() -> Result<CommandOutcome> {
             })
             .ok();
 
-            let stats = engine::run(&cfg, cli.quiet, cli.verbose, &interrupted)?;
+            let stats =
+                engine::run_with_time_range(&cfg, cli.quiet, cli.verbose, &interrupted, range)?;
             Ok(CommandOutcome::Exported(stats))
         }
         Some(cli::opts::Commands::Validate { config }) => {
-            let cfg = Config::from_file(Path::new(config))?;
+            let cfg = Config::from_file(Path::new(&config))?;
             if let Err(e) = cfg.validate() {
                 eprintln!("{}", format_validate_error(&e));
                 return Ok(CommandOutcome::Finished(EXIT_FATAL));
@@ -124,23 +129,11 @@ fn dispatch() -> Result<CommandOutcome> {
             cli::validate::handle_validate(&cfg);
             Ok(CommandOutcome::Finished(0))
         }
-        Some(cli::opts::Commands::Stats {
-            source,
-            top,
-            from,
-            to,
-        }) => {
-            let mut cfg = load_config(source.config.as_deref())?;
-            apply_cli_inputs_to_config(&mut cfg, source.input.clone());
+        Some(cli::opts::Commands::Stats { source, top }) => {
+            let (mut cfg, range) = runtime::load_source(source)?;
             cfg.validate_for_stats()?;
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
-            cli::stats::handle_stats_with_detail(
-                &cfg,
-                *top,
-                from.clone(),
-                to.clone(),
-                cli.verbose,
-            )?;
+            cli::stats::handle_stats_with_detail(&cfg, top, range.from, range.to, cli.verbose)?;
             Ok(CommandOutcome::Finished(0))
         }
         None => {

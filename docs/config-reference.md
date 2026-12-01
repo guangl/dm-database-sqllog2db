@@ -7,7 +7,7 @@
 - 省略 `[replace_parameters]`：不替换参数，不输出 `normalized_sql` 列。
 - 省略 `[logging]` / `[error]`：不创建对应日志文件，诊断信息默认输出到 stderr。
 - 省略所有 `[exporter.*]`：`run` 可用 `-o result.csv` 或 `-o result.parquet` 指定导出器。独立校验导出配置时需要导出器，`stats` 无需导出器。
-- 省略 `[sqllog]`：不默认读取 sqllogs 目录；通过配置 inputs 或命令行 `--input` 提供输入。
+- 省略 `[sqllog]`：不默认读取 sqllogs 目录；通过配置 inputs、命令行位置参数或 `--input` 提供输入。
 - 省略 filter / output / stats：不附加过滤、字段投影或统计选项。统计命令自身的 top-N 等默认参数不变。
 
 `init` 生成的模板会显式配置输入和一个导出器，可选功能以注释形式展示。启用功能只需添加对应配置段，关闭则删除或注释该段；不再使用 enable 开关。

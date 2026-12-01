@@ -11,10 +11,10 @@ use clap::{Parser, Subcommand};
     after_help = "\
 EXAMPLES:
     Export logs directly to CSV:
-        sqllog2db run -i ./sqllogs -o result.csv
+        sqllog2db run ./sqllogs -o result.csv
 
     Show slow and frequent SQL:
-        sqllog2db stats -i ./sqllogs --top 10
+        sqllog2db stats ./sqllogs --top 10
 
     Generate a default configuration file:
         sqllog2db init -o config.toml
@@ -49,10 +49,10 @@ pub enum Commands {
         after_help = "\
 EXAMPLES:
     Export directly to CSV or Parquet:
-        sqllog2db run -i ./sqllogs -o result.csv
+        sqllog2db run ./sqllogs -o result.csv
 
-    Export using a custom configuration path:
-        sqllog2db run -c /path/to/config.toml
+    Export one full day:
+        sqllog2db run ./sqllogs --from 2026-12-01 --to 2026-12-01 -o dec01.csv
 
     Pipe log data via stdin:
         cat sqllogs/2025-01-15.log | sqllog2db run -c config.toml
@@ -122,7 +122,7 @@ EXAMPLES:
         after_help = "\
 EXAMPLES:
     Run statistics with default top-20:
-        sqllog2db stats -i ./sqllogs
+        sqllog2db stats ./sqllogs
 
     Limit output to top 5 per table:
         sqllog2db stats -c config.toml --top 5
@@ -140,20 +140,6 @@ EXAMPLES:
             help = "Number of top records per table. Must be >= 1 (default: 20)."
         )]
         top: Option<u32>,
-        /// Start of time range (overrides config `[stats].from`)
-        #[arg(
-            long = "from",
-            value_name = "DATETIME",
-            help = "Start of time range. Formats: \"YYYY-MM-DD\" or \"YYYY-MM-DD HH:MM:SS\". Overrides config [stats].from."
-        )]
-        from: Option<String>,
-        /// End of time range (overrides config `[stats].to`)
-        #[arg(
-            long = "to",
-            value_name = "DATETIME",
-            help = "End of time range. Formats: \"YYYY-MM-DD\" or \"YYYY-MM-DD HH:MM:SS\". Overrides config [stats].to."
-        )]
-        to: Option<String>,
     },
 }
 
@@ -169,5 +155,14 @@ pub struct SourceArgs {
     pub(super) config: Option<String>,
     /// Input log paths. Repeat for multiple entries. Overrides config \[sqllog\].inputs.
     #[arg(short = 'i', long = "input", action = clap::ArgAction::Append)]
-    pub(super) input: Option<Vec<String>>,
+    pub(super) input: Vec<String>,
+    /// Log files, directories, or glob patterns. Can be combined with -i.
+    #[arg(value_name = "PATH", value_hint = clap::ValueHint::AnyPath)]
+    pub(super) paths: Vec<String>,
+    /// Inclusive start date or second (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").
+    #[arg(long, value_name = "DATETIME")]
+    pub(super) from: Option<String>,
+    /// Inclusive end date or second, including fractional seconds.
+    #[arg(long, value_name = "DATETIME")]
+    pub(super) to: Option<String>,
 }
