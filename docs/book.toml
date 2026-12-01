@@ -8,7 +8,7 @@ language = "zh"
 [output.html]
 default-theme = "ayu"
 preferred-dark-theme = "ayu"
-git-repository-url = "https://github.com/guangl/sqllog2db"
+git-repository-url = "https://github.com/guangl/dm-database-sqllog2db"
 
 [output.html.fold]
 enable = true

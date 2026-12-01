@@ -27,7 +27,7 @@ sqllog2db stats ./sqllogs --top 10
 sqllog2db run ./sqllogs -o result.csv
 ```
 
-两个命令都支持直接传多个路径，以及用 `--from`、`--to` 指定时段。过滤条件和配置文件用法见[快速入门指南](./docs/quickstart.md)。
+两个命令都支持直接传多个路径，以及用 `--from`、`--to` 指定时段。过滤条件和配置文件用法见[快速入门指南](./docs/quickstart.md)。[在线使用手册](https://guangl.github.io/dm-database-sqllog2db/)
 
 ## 功能特性
 

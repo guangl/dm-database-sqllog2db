@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `run` 和 `stats` 支持直接传多个日志路径。两个命令都支持 `--from`、`--to`，日期和秒级边界均包含在结果内。
-- `stats` 在慢 SQL 和高频 SQL 榜单上显示小数毫秒。
+- `run` 和 `stats` 可直接接收多个文件或目录，例如 `sqllog2db stats a.log b.log`，也可与 `-i` 混用。
+- `run` 新增 `--from`、`--to`，与 `stats` 共用时间边界。按日期筛选包含整天，按秒筛选包含终点所在的整秒。[统计和导出同一时段](docs/quickstart.md#统计和导出同一时段)
+- `stats` 的慢 SQL 耗时、高频 SQL 的平均和最大耗时支持小数毫秒。例如 `125(us)` 显示为 `0.125`，`12(ms)` 显示为 `12`。
 - 支持开启 `EXECTIME_PREC_FLAG` 后生成的微秒 SQL 日志。CSV 和 Parquet 默认按每条日志的原始单位写入 `exec_time_ms` 或 `exec_time_us`，另一列为空。`min_runtime_ms` 仍使用毫秒。
 
 ## [4.0.0] - 2026-12-01
