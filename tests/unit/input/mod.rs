@@ -24,20 +24,22 @@ fn prefetch_preserves_records_errors_and_order() {
         .unwrap()
         .map(|r| format!("{r:?}"))
         .collect();
-    let prefetched: Vec<_> = export_records(file.path())
-        .unwrap()
-        .map(|r| format!("{r:?}"))
-        .collect();
     assert_eq!(direct.len(), 4097);
     assert!(direct[0].starts_with("Err("));
-    assert_eq!(direct, prefetched);
+    for plain_csv in [true, false] {
+        let exported: Vec<_> = export_records(file.path(), plain_csv)
+            .unwrap()
+            .map(|r| format!("{r:?}"))
+            .collect();
+        assert_eq!(direct, exported);
+    }
 }
 
 #[test]
 #[cfg(feature = "sqllog")]
 fn dropping_early_stops_the_producer() {
     let file = fixture();
-    let mut records = export_records(file.path()).unwrap();
+    let mut records = export_records(file.path(), false).unwrap();
     assert!(records.next().is_some());
     drop(records);
     // Removing the fixture after Drop also checks the producer released its file handle.

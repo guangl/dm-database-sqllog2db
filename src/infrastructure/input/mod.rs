@@ -68,7 +68,11 @@ enum InputFormat {
 
 /// Open one input through the adapter selected by the first non-empty record.
 pub(crate) fn open_log_file(path: &Path) -> Result<RecordIterator, InputParseError> {
-    match detect_input_format(path)? {
+    open_with_format(path, detect_input_format(path)?)
+}
+
+fn open_with_format(path: &Path, format: InputFormat) -> Result<RecordIterator, InputParseError> {
+    match format {
         InputFormat::SqlLog => {
             #[cfg(feature = "sqllog")]
             {
@@ -146,9 +150,18 @@ fn detect_input_format(path: &Path) -> Result<InputFormat, InputParseError> {
 
 /// Overlap parsing with export using two bounded batches, retaining input order.
 /// Non-regular inputs stay synchronous so cancellation never waits on a blocked pipe.
-pub(crate) fn export_records(path: &Path) -> Result<RecordIterator, InputParseError> {
-    let records = open_log_file(path)?;
-    if !path.is_file() {
+pub(crate) fn export_records(
+    path: &Path,
+    plain_csv: bool,
+) -> Result<RecordIterator, InputParseError> {
+    let format = detect_input_format(path)?;
+    let records = open_with_format(path, format)?;
+    // With glibc, passing heap-owned SQL fields between threads costs more than
+    // overlapping parsing with plain CSV writes. Keep their allocation and drop together.
+    let read_directly = cfg!(all(target_os = "linux", target_env = "gnu"))
+        && plain_csv
+        && format == InputFormat::SqlLog;
+    if read_directly || !path.is_file() {
         return Ok(records);
     }
     let (sender, receiver) = std::sync::mpsc::sync_channel(2);
