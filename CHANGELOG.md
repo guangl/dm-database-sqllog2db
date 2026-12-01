@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 支持开启 `EXECTIME_PREC_FLAG` 后生成的微秒 SQL 日志。CSV 和 Parquet 默认按每条日志的原始单位写入 `exec_time_ms` 或 `exec_time_us`，另一列为空。`min_runtime_ms` 仍使用毫秒。
 
+## [4.0.0] - 2026-12-01
+
+### Changed
+
+- `sqllog2db` 通过 `--dameng-plugin-info` 提供单文件插件 `@guangl/sqllog2db` 的元数据，支持 `dm install <可执行文件>`。已移除旧插件清单、SDK 依赖和专用二进制入口。
+- 在使用 glibc 的 Linux 上，直接导出 SQL 日志到 CSV 时，解析和写出在同一线程完成，减少记录跨线程传递的开销。启用过滤或 SQL 归一化时继续使用预取。
+
 ## [3.0.2] - 2026-10-03
 
 ### Changed

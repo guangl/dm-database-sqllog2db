@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "dm-database-sqllog2db"
-version = "3.0.2"
+version = "4.0.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -521,7 +521,6 @@ dependencies = [
  "ctrlc",
  "dm-database-driver-log",
  "dm-database-parser-sqllog",
- "dm-plugin-sdk",
  "env_logger",
  "glob",
  "indicatif",
@@ -535,12 +534,6 @@ dependencies = [
  "thiserror",
  "toml",
 ]
-
-[[package]]
-name = "dm-plugin-sdk"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0388bc4012c646a4f45a255b280390303751407802e896519c7df43faef99b27"
 
 [[package]]
 name = "either"

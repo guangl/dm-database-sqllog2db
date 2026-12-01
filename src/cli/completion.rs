@@ -1,4 +1,4 @@
-//! Completion-v1: words exclude the executable and include the current word.
+//! Shell completion queries exclude the executable and include the current word.
 //! Responses contain one plain candidate per line, without descriptions/secrets.
 use clap::{Arg, Command};
 use std::{collections::BTreeSet, path::Path};
@@ -149,7 +149,7 @@ fn paths(prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// Handle the host's read-only completion query before normal CLI dispatch.
+/// Handle a read-only shell completion query before normal CLI dispatch.
 #[must_use]
 pub fn handle(args: &[std::ffi::OsString]) -> bool {
     use clap::CommandFactory;

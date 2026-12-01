@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(
     name = "sqllog2db",
+    bin_name = "sqllog2db",
     version,
     about = "Parse DM database SQL logs and export to Parquet/CSV",
     long_about = "A lightweight and efficient CLI tool for parsing DM database SQL logs (streaming) and exporting to Parquet or CSV.",
@@ -65,7 +66,7 @@ Configuration file sections: [exporter.parquet] / [exporter.csv] for output, [fi
             long = "config",
             default_value = "config.toml",
             env = "SQLLOG2DB_CONFIG",
-            help = "TOML configuration file path. See [exporter], [filter], and [sqllog] sections. Defaults to $DM_PLUGIN_CONFIG_DIR/config.toml for the plugin entry, otherwise ./config.toml."
+            help = "TOML configuration file path. See [exporter], [filter], and [sqllog] sections."
         )]
         config: String,
         /// Input log paths. Repeat for multiple entries. Overrides config \[sqllog\].inputs.
@@ -92,7 +93,7 @@ EXAMPLES:
             long = "output",
             env = "SQLLOG2DB_CONFIG",
             default_value = "config.toml",
-            help = "Path for the generated default configuration file. Defaults to $DM_PLUGIN_CONFIG_DIR/config.toml for the plugin entry, otherwise ./config.toml."
+            help = "Path for the generated default configuration file."
         )]
         output: String,
         /// Force overwrite if file exists
@@ -120,7 +121,7 @@ EXAMPLES:
             long = "config",
             default_value = "config.toml",
             env = "SQLLOG2DB_CONFIG",
-            help = "TOML configuration file path to validate. Defaults to $DM_PLUGIN_CONFIG_DIR/config.toml for the plugin entry, otherwise ./config.toml."
+            help = "TOML configuration file path to validate."
         )]
         config: String,
     },
@@ -145,7 +146,7 @@ EXAMPLES:
             long = "config",
             default_value = "config.toml",
             env = "SQLLOG2DB_CONFIG",
-            help = "TOML configuration file path. Stats uses the [sqllog] and [stats] sections. Defaults to $DM_PLUGIN_CONFIG_DIR/config.toml for the plugin entry, otherwise ./config.toml."
+            help = "TOML configuration file path. Stats uses the [sqllog] and [stats] sections."
         )]
         config: String,
         /// Number of top records to display per table (default: 20)

@@ -204,7 +204,10 @@ pub(super) fn process_log_file(
             args.file_index, args.total_files
         ));
     }
-    let records = match export_records(std::path::Path::new(args.file_path)) {
+    let plain_csv = matches!(exporter_manager, ExporterManager::Csv(_))
+        && args.ctx.pipeline.is_empty()
+        && !args.ctx.do_normalize;
+    let records = match export_records(std::path::Path::new(args.file_path), plain_csv) {
         Ok(it) => it,
         Err(e) => {
             log::warn!("parse failed for '{}': {e}", args.file_path);

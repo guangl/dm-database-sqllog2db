@@ -54,7 +54,7 @@ jobs:
         run: |
           mkdir dist
           cp target/x86_64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-x86_64-linux
-          cp target/x86_64-unknown-linux-gnu/release/dm-sqllog2db dist/dm-sqllog2db-x86_64-linux
+          cp target/x86_64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-x86_64-unknown-linux-gnu
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -94,7 +94,7 @@ jobs:
         run: |
           mkdir dist
           cp target/aarch64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-aarch64-linux
-          cp target/aarch64-unknown-linux-gnu/release/dm-sqllog2db dist/dm-sqllog2db-aarch64-linux
+          cp target/aarch64-unknown-linux-gnu/release/sqllog2db dist/sqllog2db-aarch64-unknown-linux-gnu
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -138,10 +138,10 @@ jobs:
           mkdir dist
           if [ "${{ matrix.target }}" = "x86_64-pc-windows-msvc" ]; then
             cp target/${{ matrix.target }}/release/sqllog2db.exe dist/${{ matrix.artifact }}
-            cp target/${{ matrix.target }}/release/dm-sqllog2db.exe dist/dm-${{ matrix.artifact }}
+            cp target/${{ matrix.target }}/release/sqllog2db.exe dist/sqllog2db-${{ matrix.target }}.exe
           else
             cp target/${{ matrix.target }}/release/sqllog2db dist/${{ matrix.artifact }}
-            cp target/${{ matrix.target }}/release/dm-sqllog2db dist/dm-${{ matrix.artifact }}
+            cp target/${{ matrix.target }}/release/sqllog2db dist/sqllog2db-${{ matrix.target }}
           fi
         shell: bash
 
