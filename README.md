@@ -15,6 +15,20 @@
 
 适用场景：日志归档、审计追踪提取、分析预处理、DBA 工作负载画像。该工具处理达梦特有的日志编码（GB18030/GBK），从每条 SQL 记录中解析结构化字段，并通过可选的处理管道将其路由后写入配置的导出器。
 
+## 快速入门
+
+将 `./sqllogs` 换成你的日志目录或单个日志文件。
+
+```bash
+# 从 [ORA] 记录中查看最慢的 10 条 SQL 和最高频的 10 种 SQL
+sqllog2db stats -i ./sqllogs --top 10
+
+# 导出 CSV。将文件名换成 result.parquet 即可导出 Parquet
+sqllog2db run -i ./sqllogs -o result.csv
+```
+
+过滤条件、多个输入和配置文件用法见[快速入门指南](./docs/quickstart.md)。
+
 ## 功能特性
 
 ### 解析与导出
@@ -161,45 +175,6 @@ cargo install --path .
 sqllog2db --version
 sqllog2db --help
 ```
-
-## 快速入门
-
-生成默认配置，验证后运行导出：
-
-```bash
-sqllog2db init -o config.toml
-sqllog2db validate -c config.toml
-sqllog2db run -c config.toml
-```
-
-统计分析慢 SQL 和高频 SQL（结果直接打印在终端）：
-
-```bash
-sqllog2db stats -c config.toml
-sqllog2db stats -c config.toml --top 10
-```
-
-指定时间范围统计（v1.14+，仅聚合 `ts` 字段落入 `--from` 与 `--to` 区间的记录）：
-
-```bash
-sqllog2db stats -c config.toml --from 2024-01-01 --to 2024-01-31
-sqllog2db stats -c config.toml --from "2024-01-01 00:00:00" --to "2024-01-31 23:59:59" --top 20
-```
-
-交互式向导生成配置文件（每步显示示例值与默认值，回车接受默认值）：
-
-```bash
-sqllog2db init --interactive
-```
-
-进度输出控制：`-q`/`--quiet` 抑制非错误输出（适合后台/定时任务），`-v`/`--verbose` 显示每文件详情：
-
-```bash
-sqllog2db run -c config.toml --quiet
-sqllog2db run -c config.toml --verbose
-```
-
-详细用法参见[快速入门指南](./docs/quickstart.md)。
 
 ## 配置
 

@@ -2845,3 +2845,62 @@ fn test_cli_default_logs_go_to_stdout_and_quiet_suppresses_info() {
         assert!(!dir.path().join("logs").exists());
     }
 }
+
+#[test]
+fn cli_analyzes_and_exports_without_a_config() {
+    let dir = tempfile::tempdir().unwrap();
+    write_test_log(&dir.path().join("a.log"), 2);
+    write_stats_test_log(&dir.path().join("b.log"), 3);
+    let invoke = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+            .current_dir(dir.path())
+            .env_remove("SQLLOG2DB_CONFIG")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let stats = invoke(&["stats", "-i", "a.log", "-i", "b.log", "--top", "1"]);
+    assert!(stats.status.success(), "{stats:?}");
+    let stdout = String::from_utf8_lossy(&stats.stdout);
+    assert!(stdout.contains("table_2"), "{stdout}");
+    let csv = invoke(&["run", "-i", "a.log", "-o", "out.CSV"]);
+    assert!(csv.status.success(), "{csv:?}");
+    assert!(String::from_utf8_lossy(&csv.stderr).contains("2 records → out.CSV"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out.CSV"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    for command in ["stats", "run"] {
+        let missing = invoke(&[command, "-c", "missing.toml", "-i", "a.log"]);
+        assert_eq!(missing.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("missing.toml"));
+    }
+    let invalid = invoke(&["run", "-i", "a.log", "-o", "out.db"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(!dir.path().join("out.db").exists());
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[sqllog]
+inputs = ["missing.log"]
+[exporter.csv]
+file = "unused.csv"
+[exporter.parquet]
+file = "unused.parquet"
+overwrite = false
+"#,
+    )
+    .unwrap();
+    let args = ["run", "-i", "a.log", "-o", "out.parquet"];
+    assert!(invoke(&args).status.success());
+    let path = dir.path().join("out.parquet");
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"PAR1") && bytes.ends_with(b"PAR1"));
+    assert!(!invoke(&args).status.success());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert!(!dir.path().join("unused.csv").exists());
+    assert!(!dir.path().join("unused.parquet").exists());
+}

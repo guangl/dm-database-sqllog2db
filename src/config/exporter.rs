@@ -23,6 +23,13 @@ impl ExporterConfig {
             .or_else(|| self.csv.as_ref().map(ActiveExporter::Csv))
     }
 
+    pub(crate) fn output_file(&self) -> Option<&str> {
+        self.active().map(|exporter| match exporter {
+            ActiveExporter::Parquet(cfg) => cfg.file.as_str(),
+            ActiveExporter::Csv(cfg) => cfg.file.as_str(),
+        })
+    }
+
     pub(super) fn has_any(&self) -> bool {
         self.active().is_some()
     }

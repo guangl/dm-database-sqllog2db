@@ -27,24 +27,18 @@ const EXIT_INTERRUPTED: i32 = 130;
 
 enum CommandOutcome {
     Finished(i32),
-    Exported(ErrorStats, bool),
+    Exported(ErrorStats),
 }
 
 /// Execute the CLI and return its process exit code.
 #[must_use]
 pub fn run() -> i32 {
     match dispatch() {
-        Ok(CommandOutcome::Exported(stats, quiet)) => {
+        Ok(CommandOutcome::Exported(stats)) => {
             if stats.has_fatal() {
                 return EXIT_FATAL;
             }
             if stats.has_errors() {
-                if !quiet {
-                    eprintln!(
-                        "Completed with {} error(s) ({} parse, {} export).",
-                        stats.total_errors, stats.parse_errors, stats.export_errors
-                    );
-                }
                 return EXIT_PARTIAL;
             }
             // EXIT_CLEAN (0) is default
@@ -86,9 +80,12 @@ fn dispatch() -> Result<CommandOutcome> {
             }
             Ok(CommandOutcome::Finished(0))
         }
-        Some(cli::opts::Commands::Run { config, input }) => {
-            let mut cfg = load_config(config)?;
-            apply_cli_inputs_to_config(&mut cfg, input.clone());
+        Some(cli::opts::Commands::Run { source, output }) => {
+            let mut cfg = load_config(source.config.as_deref())?;
+            apply_cli_inputs_to_config(&mut cfg, source.input.clone());
+            if let Some(output) = output {
+                runtime::apply_output(&mut cfg, output)?;
+            }
             cfg.validate()?;
 
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
@@ -108,7 +105,7 @@ fn dispatch() -> Result<CommandOutcome> {
             .ok();
 
             let stats = engine::run(&cfg, cli.quiet, cli.verbose, &interrupted)?;
-            Ok(CommandOutcome::Exported(stats, cli.quiet))
+            Ok(CommandOutcome::Exported(stats))
         }
         Some(cli::opts::Commands::Validate { config }) => {
             let cfg = Config::from_file(Path::new(config))?;
@@ -120,12 +117,13 @@ fn dispatch() -> Result<CommandOutcome> {
             Ok(CommandOutcome::Finished(0))
         }
         Some(cli::opts::Commands::Stats {
-            config,
+            source,
             top,
             from,
             to,
         }) => {
-            let mut cfg = Config::from_file(Path::new(config))?;
+            let mut cfg = load_config(source.config.as_deref())?;
+            apply_cli_inputs_to_config(&mut cfg, source.input.clone());
             cfg.validate_for_stats()?;
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
             cli::stats::handle_stats(&cfg, *top, from.clone(), to.clone())?;

@@ -1,7 +1,7 @@
 //! CLI configuration, logging setup and error presentation.
 use crate::config::Config;
+use crate::error::ConfigError;
 use crate::error::{Error, Result};
-use log::{info, warn};
 use std::path::Path;
 
 /// Initialize console diagnostics without creating a log file.
@@ -49,23 +49,39 @@ pub(super) fn apply_cli_inputs_to_config(cfg: &mut Config, cli_inputs: Option<Ve
     }
 }
 
-pub(super) fn load_config(config_path: &str) -> Result<Config> {
-    let path = Path::new(config_path);
-    match Config::from_file(path) {
-        Ok(c) => {
-            info!("Loaded configuration file: {config_path}");
-            Ok(c)
+pub(super) fn load_config(config_path: Option<&str>) -> Result<Config> {
+    match Config::from_file(config_path.unwrap_or("config.toml")) {
+        Err(Error::Config(ConfigError::NotFound(_))) if config_path.is_none() => {
+            Ok(Config::default())
         }
-        Err(e) => {
-            if let Error::Config(crate::error::ConfigError::NotFound(_)) = &e {
-                warn!("Configuration file not found: {config_path}, using default configuration");
-                info!("Tip: run 'sqllog2db init' to generate a configuration file");
-                Ok(Config::default())
-            } else {
-                Err(e)
-            }
-        }
+        result => result,
     }
+}
+
+pub(super) fn apply_output(cfg: &mut Config, output: &str) -> Result<()> {
+    let extension = Path::new(output)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("");
+    let file = if extension.eq_ignore_ascii_case("csv") {
+        cfg.exporter.parquet = None;
+        &mut cfg.exporter.csv.get_or_insert_with(Default::default).file
+    } else if extension.eq_ignore_ascii_case("parquet") {
+        cfg.exporter.csv = None;
+        &mut cfg
+            .exporter
+            .parquet
+            .get_or_insert_with(Default::default)
+            .file
+    } else {
+        return Err(Error::Config(ConfigError::InvalidValue {
+            field: "--output".into(),
+            value: output.into(),
+            reason: "expected a .csv or .parquet filename".into(),
+        }));
+    };
+    output.clone_into(file);
+    Ok(())
 }
 
 /// Initialize logging once CLI verbosity has been applied.
