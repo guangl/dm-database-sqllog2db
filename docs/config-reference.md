@@ -197,7 +197,7 @@ CSV 导出配置。
 file = "outputs/sqllog.csv"
 # 写入前删除并重建文件
 overwrite = true
-# 追加到已有文件而非覆盖
+# 追加到已有文件，要求列名与顺序一致。使用旧版表头的 CSV 请另选输出文件
 append = false
 ```
 
@@ -205,8 +205,8 @@ append = false
 |------|------|--------|------|
 | `file` | String | *（必填）* | 输出 CSV 文件路径（不可为空） |
 | `overwrite` | bool | `true` | 写入前删除并重建文件 |
-| `append` | bool | `false` | 追加到已有文件而非覆盖 |
-| `include_performance_metrics` | bool | `true` | 是否输出 `exec_time_ms`/`row_count`/`exec_id` 三列；为 `false` 时跳过性能指标解析并省略这三列 |
+| `append` | bool | `false` | 追加到已有文件，要求列名与顺序一致。使用旧版表头的 CSV 请另选输出文件 |
+| `include_performance_metrics` | bool | `true` | 控制耗时、行数和执行 ID 的输出。设为 `false` 时也会省略 `exec_time_us` |
 
 **说明：** CSV 使用 1 MiB `BufWriter` + `itoa` 零分配整数格式化。`overwrite` 与 `append` 不能同时为 `false`（否则会静默截断已有文件），验证阶段会报错。列的投影与顺序由独立的 `[output]` 段控制（见下）。
 
@@ -214,19 +214,23 @@ append = false
 
 ## [output]（可选）
 
-字段投影：选择导出哪些列以及列的顺序，对 Parquet 和 CSV 同时生效。省略该段则输出全部 15 个字段的默认顺序。
+字段投影：选择导出哪些列以及列的顺序，对 Parquet 和 CSV 同时生效。省略该段时默认包含 `exec_time_ms` 和 `exec_time_us` 两个耗时列。
 
 ```toml
 [output]
 # 仅导出这些字段，并按此处顺序排列
-fields = ["ts", "username", "sql", "exec_time_ms"]
+fields = ["ts", "username", "sql", "exec_time_ms", "exec_time_us"]
 ```
 
 | 字段 | 类型 | 默认值 | 描述 |
 |------|------|--------|------|
-| `fields` | [String] | `null`（全部字段） | 要导出的字段名列表，按列表顺序输出；为空或省略则输出全部 15 列 |
+| `fields` | [String] | `null`（默认字段） | 要导出的字段名列表，按列表顺序输出；为空或省略则使用默认投影 |
 
-**可用字段名：** `ts`、`ep`、`sess_id`、`thrd_id`、`username`、`trx_id`、`statement`、`appname`、`client_ip`、`tag`、`sql`、`exec_time_ms`、`row_count`、`exec_id`、`normalized_sql`。字段名在 `validate` 阶段校验，无效名称会导致校验失败。
+**可用字段名：** `ts`、`ep`、`sess_id`、`thrd_id`、`username`、`trx_id`、`statement`、`appname`、`client_ip`、`tag`、`sql`、`exec_time_ms`、`row_count`、`exec_id`、`normalized_sql`、`exec_time_us`。字段名在 `validate` 阶段校验，无效名称会导致校验失败。
+
+开启 `EXECTIME_PREC_FLAG` 后，解析器逐条识别 `(ms)` 和 `(us)`，同一文件可以混用两种单位。`min_runtime_ms` 仍以毫秒为单位，例如阈值 `0.25` 可以匹配 `250(us)`。
+
+CSV 和 Parquet 按每条日志的原始单位写入耗时。默认导出时，`250(us)` 只写入 `exec_time_us`，`2(ms)` 只写入 `exec_time_ms`，另一列在 CSV 中为空，在 Parquet 中为 `NULL`。显式的零耗时写入对应列，缺少耗时则两列均为空。两列均为整数，小数按原单位四舍五入。
 
 ---
 

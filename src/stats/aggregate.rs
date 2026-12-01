@@ -162,16 +162,14 @@ impl StatsAccumulator {
 
 /// 从堆中提取并排序慢 SQL 行（降序）。
 fn build_slow_rows(heap: BinaryHeap<Reverse<SlowSqlEntry>>) -> Vec<SlowSqlRow> {
-    let mut rows: Vec<SlowSqlRow> = heap
+    heap.into_sorted_vec()
         .into_iter()
         .map(|Reverse(entry)| SlowSqlRow {
             sql_text: entry.sql_text,
             elapsed_ms: crate::exporter::f32_ms_to_i64(entry.elapsed_ms),
             timestamp: entry.timestamp,
         })
-        .collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.elapsed_ms));
-    rows
+        .collect()
 }
 
 /// 从 `HashMap` 构建高频 SQL 行，排序并截断到 `top_n`。

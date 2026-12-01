@@ -1,4 +1,4 @@
-/// 导出字段名列表（顺序与 CSV/Parquet 列顺序一致，共 15 个字段）
+/// CSV 和 Parquet 可用的导出字段。
 pub const FIELD_NAMES: &[&str] = &[
     "ts",             // 0
     "ep",             // 1
@@ -15,15 +15,16 @@ pub const FIELD_NAMES: &[&str] = &[
     "row_count",      // 12
     "exec_id",        // 13
     "normalized_sql", // 14
+    "exec_time_us",   // 15
 ];
 
-/// 字段投影掩码：u16 位图，bit i=1 表示导出第 i 个字段（共 15 个）
+/// 字段投影掩码：u16 位图，bit i=1 表示导出第 i 个字段
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FieldMask(pub u16);
 
 impl FieldMask {
-    /// 全部 15 个字段都导出（默认值）
-    pub const ALL: Self = Self(0x7FFF);
+    /// 包含所有可选字段。
+    pub const ALL: Self = Self(u16::MAX);
 
     /// 从字段名列表构建掩码，未知字段名返回错误消息
     ///
@@ -45,7 +46,7 @@ impl FieldMask {
     #[inline]
     #[must_use]
     pub(crate) fn is_active(self, idx: usize) -> bool {
-        idx < 15 && (self.0 >> idx) & 1 == 1
+        idx < FIELD_NAMES.len() && (self.0 >> idx) & 1 == 1
     }
 
     /// `normalized_sql` 字段（索引 14）是否启用
@@ -67,13 +68,13 @@ use serde::Deserialize;
 /// `[output]` 配置段：字段投影
 #[derive(Debug, Deserialize, Clone, Default)]
 pub struct OutputConfig {
-    /// 字段投影：仅导出指定字段，默认为全部 15 个字段
+    /// 字段投影：仅导出指定字段，默认使用全部字段
     #[serde(default)]
     pub fields: Option<Vec<String>>,
 }
 
 impl OutputConfig {
-    /// 计算字段投影掩码。字段名在 `validate()` 阶段已验证，无效名称静默退化为全量掩码。
+    /// 计算字段投影掩码。字段名在 `validate()` 阶段已验证，无效名称回退为默认投影。
     #[must_use]
     pub fn field_mask(&self) -> FieldMask {
         match &self.fields {

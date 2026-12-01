@@ -43,7 +43,7 @@ path = "src/main.rs"
 
 [dependencies]
 dm-database-driver-log = { version = "0.1.1", default-features = false, optional = true }
-dm-database-parser-sqllog = { version = "2.0.4", optional = true }
+dm-database-parser-sqllog = { version = "3.0.0-dev.1", optional = true }
 env_logger = "0.11.10"
 log = "0.4.32"
 thiserror = "2.0.18"

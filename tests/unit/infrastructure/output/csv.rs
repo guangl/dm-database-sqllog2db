@@ -93,6 +93,24 @@ fn test_csv_export_with_normalized() {
 }
 
 #[test]
+fn append_to_legacy_header_leaves_file_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.csv");
+    let legacy = crate::pipeline::FIELD_NAMES[..15].join(",") + "\n";
+    std::fs::write(&path, &legacy).unwrap();
+    let mut exporter = CsvExporter::new(&path);
+    exporter.write_mode = super::WriteMode::Append;
+    assert!(
+        exporter
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("existing CSV header")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+}
+
+#[test]
 fn test_csv_append_mode() {
     let dir = tempfile::TempDir::new().unwrap();
     let logfile = dir.path().join("test.log");
@@ -258,7 +276,7 @@ fn test_csv_header_full_order() {
     let path = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&path);
     exporter.normalize = true;
-    // ordered_indices 默认全量 [0..14]，无需修改
+    // ordered_indices 默认全量 [0..16)，无需修改
     exporter.initialize().unwrap();
     exporter.finalize().unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
@@ -606,7 +624,7 @@ fn test_csv_projection_statement_appname_client_ip_tag() {
 }
 
 #[test]
-fn test_csv_projection_zero_metrics_skips_idx_11_12_13() {
+fn test_csv_projection_preserves_explicit_zero_ms() {
     // 覆盖 writer.rs:161/172/183 has_metrics=false 时不写 itoa 的分支（投影路径）
     use crate::pipeline::FieldMask;
 
@@ -622,14 +640,15 @@ fn test_csv_projection_zero_metrics_skips_idx_11_12_13() {
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
     exporter.normalize = false;
-    // 仅投影性能指标三列 idx=11/12/13
+    // 仅投影性能指标列
     exporter.field_mask = FieldMask::from_names(&[
         "exec_time_ms".to_string(),
+        "exec_time_us".to_string(),
         "row_count".to_string(),
         "exec_id".to_string(),
     ])
     .unwrap();
-    exporter.ordered_indices = vec![11, 12, 13];
+    exporter.ordered_indices = vec![11, 15, 12, 13];
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -639,11 +658,7 @@ fn test_csv_projection_zero_metrics_skips_idx_11_12_13() {
 
     let content = std::fs::read_to_string(&out).unwrap();
     let data_row = content.lines().nth(1).unwrap();
-    // has_metrics=false 时投影路径下三列均为空，数据行应为 ",,"
-    assert_eq!(
-        data_row, ",,",
-        "has_metrics=false 时投影路径下三列均应为空，实际: {data_row}"
-    );
+    assert_eq!(data_row, "0,,,");
 }
 
 #[test]

@@ -114,22 +114,7 @@ fn bench_csv_format_only(c: &mut Criterion) {
         .iter()
         .unwrap()
         .filter_map(std::result::Result::ok)
-        .map(|record| LogRecord {
-            ts: record.ts,
-            tag: record.tag,
-            ep: record.ep,
-            sess_id: record.sess_id,
-            thrd_id: record.thrd_id,
-            username: record.username,
-            trxid: record.trxid,
-            statement: record.statement,
-            appname: record.appname,
-            client_ip: record.client_ip,
-            sql: record.sql,
-            exectime: record.exectime,
-            rowcount: record.rowcount,
-            exec_id: record.exec_id,
-        })
+        .map(LogRecord::from)
         .collect();
     assert_eq!(
         records.len(),

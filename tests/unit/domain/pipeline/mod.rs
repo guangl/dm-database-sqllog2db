@@ -95,7 +95,7 @@ fn test_output_config_ordered_indices_preserves_user_order() {
 fn test_output_config_ordered_indices_none_returns_all() {
     let cfg = OutputConfig::default();
     let indices = cfg.ordered_field_indices();
-    assert_eq!(indices, (0..15_usize).collect::<Vec<_>>());
+    assert_eq!(indices, (0..FIELD_NAMES.len()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -104,8 +104,8 @@ fn test_output_config_ordered_indices_empty_equals_all() {
         fields: Some(vec![]),
     };
     let indices = cfg.ordered_field_indices();
-    assert_eq!(indices.len(), 15);
-    assert_eq!(indices, (0..15_usize).collect::<Vec<_>>());
+    assert_eq!(indices.len(), FIELD_NAMES.len());
+    assert_eq!(indices, (0..FIELD_NAMES.len()).collect::<Vec<_>>());
 }
 
 #[test]

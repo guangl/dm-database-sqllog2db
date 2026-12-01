@@ -202,6 +202,7 @@ fn test_normalize_and_export_filtered_params_updates_buffer() {
         appname: "app".to_string(),
         client_ip: "127.0.0.1".to_string(),
         sql: "PARAMS(SEQNO, TYPE, DATA)={(0, VARCHAR, 'hello')}".to_string(),
+        source_duration: None,
         exectime: 0.0,
         rowcount: 0,
         exec_id: 0,

@@ -3,6 +3,13 @@
 //! Parser crates are intentionally kept behind the streaming adapters. This prevents a new
 //! input format from forcing changes through the processing and export layers.
 
+/// Integer duration for export, in the unit recorded by the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceDuration {
+    Milliseconds(i64),
+    Microseconds(i64),
+}
+
 /// A normalized log record used by the application pipeline.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LogRecord {
@@ -30,8 +37,26 @@ pub struct LogRecord {
     pub sql: String,
     /// Execution time in milliseconds.
     pub exectime: f32,
+    /// Original unit and value for export. Missing durations have no value in either column.
+    pub source_duration: Option<SourceDuration>,
     /// Affected row count, when available.
     pub rowcount: u32,
     /// Execution identifier, when available.
     pub exec_id: i64,
+}
+
+impl LogRecord {
+    pub(crate) fn exec_time_ms(&self) -> Option<i64> {
+        match self.source_duration {
+            Some(SourceDuration::Milliseconds(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn exec_time_us(&self) -> Option<i64> {
+        match self.source_duration {
+            Some(SourceDuration::Microseconds(value)) => Some(value),
+            _ => None,
+        }
+    }
 }
