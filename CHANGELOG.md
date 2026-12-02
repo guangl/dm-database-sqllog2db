@@ -7,17 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-02
+
 ### Added
 
 - `run` 和 `stats` 可直接接收多个文件或目录，例如 `sqllog2db stats a.log b.log`，也可与 `-i` 混用。
-- `run` 新增 `--from`、`--to`，与 `stats` 共用时间边界。按日期筛选包含整天，按秒筛选包含终点所在的整秒。[统计和导出同一时段](docs/quickstart.md#统计和导出同一时段)
+- `run` 新增 `--from`、`--to`，与 `stats` 共用时间边界。按日期筛选包含整天，按秒筛选包含终点所在的整秒。[统计和导出同一时段](https://guangl.github.io/dm-database-sqllog2db/quickstart.html#统计和导出同一时段)
 - `stats` 的慢 SQL 耗时、高频 SQL 的平均和最大耗时支持小数毫秒。例如 `125(us)` 显示为 `0.125`，`12(ms)` 显示为 `12`。
 - 支持开启 `EXECTIME_PREC_FLAG` 后生成的微秒 SQL 日志。CSV 和 Parquet 默认按每条日志的原始单位写入 `exec_time_ms` 或 `exec_time_us`，另一列为空。`min_runtime_ms` 仍使用毫秒。
 
-## [4.0.0] - 2026-12-01
-
 ### Changed
 
+- GitHub Release 为每个平台提供一个可执行文件，可独立运行或作为达梦 CLI 插件安装。
+- Arrow 和 Parquet 依赖更新至 60.2.0。
 - `sqllog2db` 通过 `--dameng-plugin-info` 提供单文件插件 `@guangl/sqllog2db` 的元数据，支持 `dm install <可执行文件>`。已移除旧插件清单、SDK 依赖和专用二进制入口。
 - 在使用 glibc 的 Linux 上，直接导出 SQL 日志到 CSV 时，解析和写出在同一线程完成，减少记录跨线程传递的开销。启用过滤或 SQL 归一化时继续使用预取。
 
@@ -426,7 +428,8 @@ The 0.x series (0.1.0 through 0.10.7) covered the initial development of sqllog2
 
 See git history for full details.
 
-[Unreleased]: https://github.com/guangl/dm-database-sqllog2db/compare/8a44d51bedf793a097354282fb98280d12e751ec...HEAD
+[Unreleased]: https://github.com/guangl/dm-database-sqllog2db/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/guangl/dm-database-sqllog2db/compare/v3.0.2...v4.0.0
 [3.0.2]: https://github.com/guangl/dm-database-sqllog2db/compare/v3.0.1...8a44d51bedf793a097354282fb98280d12e751ec
 [3.0.1]: https://github.com/guangl/dm-database-sqllog2db/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/guangl/dm-database-sqllog2db/compare/v2.0.0...6c6d890667b0e6e2e36b9b5cfb58d561f4f94b57
