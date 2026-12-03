@@ -6,8 +6,8 @@ use crate::error::{Error, ExportError, Result};
 use crate::infrastructure::io_diagnostic;
 use crate::model::LogRecord;
 use crate::pipeline::OutputField;
-use arrow_array::builder::StringBuilder;
-use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
+use arrow_array::builder::{Int32Builder, Int64Builder, StringBuilder};
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
@@ -17,18 +17,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_BUFFERED_BYTES: usize = 64 * 1024 * 1024;
+// Feed the encoder regularly while the parser reads ahead. ArrowWriter combines
+// these batches into physical row groups according to the configured limits.
+const ARROW_BATCH_ROWS: usize = 1024;
 
 enum ColumnBuffer {
     Utf8(StringBuilder),
-    Int32(Vec<Option<i32>>),
-    Int64(Vec<Option<i64>>),
+    Int32(Int32Builder),
+    Int64(Int64Builder),
 }
 
 impl ColumnBuffer {
     fn with_capacity(data_type: &DataType, capacity: usize) -> Self {
         match data_type {
-            DataType::Int32 => Self::Int32(Vec::with_capacity(capacity)),
-            DataType::Int64 => Self::Int64(Vec::with_capacity(capacity)),
+            DataType::Int32 => Self::Int32(Int32Builder::with_capacity(capacity)),
+            DataType::Int64 => Self::Int64(Int64Builder::with_capacity(capacity)),
             DataType::Utf8 => Self::Utf8(StringBuilder::with_capacity(
                 capacity,
                 capacity.saturating_mul(16),
@@ -40,8 +43,8 @@ impl ColumnBuffer {
     fn take_array(&mut self) -> ArrayRef {
         match self {
             Self::Utf8(values) => Arc::new(values.finish()),
-            Self::Int32(values) => Arc::new(Int32Array::from(std::mem::take(values))),
-            Self::Int64(values) => Arc::new(Int64Array::from(std::mem::take(values))),
+            Self::Int32(values) => Arc::new(values.finish()),
+            Self::Int64(values) => Arc::new(values.finish()),
         }
     }
 }
@@ -128,9 +131,11 @@ impl ParquetExporter {
                     buffer.append_option(value);
                 }
                 (ColumnBuffer::Int32(buffer), FieldValue::Ep(value)) => {
-                    buffer.push(Some(i32::from(value)));
+                    buffer.append_value(i32::from(value));
                 }
-                (ColumnBuffer::Int64(buffer), FieldValue::Integer(value)) => buffer.push(value),
+                (ColumnBuffer::Int64(buffer), FieldValue::Integer(value)) => {
+                    buffer.append_option(value);
+                }
                 _ => unreachable!("column buffer matches the schema for {field:?}"),
             }
         }
@@ -225,10 +230,11 @@ impl Exporter for ParquetExporter {
                 io_diagnostic::describe_source(&e)
             ))
         })?;
+        let capacity = self.row_group_rows.min(ARROW_BATCH_ROWS);
         self.columns = schema
             .fields()
             .iter()
-            .map(|field| ColumnBuffer::with_capacity(field.data_type(), self.row_group_rows))
+            .map(|field| ColumnBuffer::with_capacity(field.data_type(), capacity))
             .collect();
         self.schema = Some(schema);
         self.writer = Some(writer);
@@ -249,7 +255,9 @@ impl Exporter for ParquetExporter {
         }
         self.append_record(sqllog, normalized);
         self.stats.record_success();
-        if self.buffered_rows >= self.row_group_rows || self.buffered_bytes >= MAX_BUFFERED_BYTES {
+        if self.buffered_rows >= self.row_group_rows.min(ARROW_BATCH_ROWS)
+            || self.buffered_bytes >= MAX_BUFFERED_BYTES
+        {
             self.flush_batch()?;
         }
         Ok(())

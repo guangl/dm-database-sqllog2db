@@ -49,6 +49,36 @@ fn transaction_conditions_apply_per_record_without_prescan() {
 }
 
 #[test]
+fn execution_ids_are_alternatives_to_other_transaction_conditions() {
+    let cfg: Config = toml::from_str(
+        r#"
+        [filter.include]
+        exec_ids = [12, 34, 56]
+        min_runtime_ms = 50
+        [filter.exclude]
+        exec_ids = [34, 78]
+        sql = ["DROP"]
+        "#,
+    )
+    .unwrap();
+    let pipeline = build_pipeline(&cfg);
+    let mut record = make_record("U", "127.0.0.1", "1", None);
+    for (id, runtime, sql, expected) in [
+        (56, 1.0, "SELECT 1", true),
+        (99, 50.0, "SELECT 1", true),
+        (99, 1.0, "SELECT 1", false),
+        (34, 1.0, "SELECT 1", false),
+        (78, 50.0, "SELECT 1", false),
+        (12, 1.0, "DROP TABLE t", false),
+    ] {
+        record.exec_id = id;
+        record.exectime = runtime;
+        record.sql = sql.into();
+        assert_eq!(pipeline.run_with_meta(&record), expected, "id={id}");
+    }
+}
+
+#[test]
 fn test_no_filters_passes_all() {
     let proc = FilterProcessor::from_feature(&make_feature(
         IncludeFilters::default(),

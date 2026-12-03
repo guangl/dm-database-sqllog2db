@@ -95,6 +95,50 @@ use arrow_array::Array;
 use std::fs::File;
 
 #[test]
+fn arrow_batches_preserve_row_groups_and_record_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("groups.parquet");
+    let group_rows = super::ARROW_BATCH_ROWS + 3;
+    let mut exporter = ParquetExporter::from_config(&ParquetExporterConfig {
+        file: path.to_string_lossy().into_owned(),
+        row_group_rows: group_rows,
+        ..Default::default()
+    });
+    exporter.projection = Projection::new(vec![OutputField::ExecId], false);
+    exporter.initialize().unwrap();
+    let group_rows = i64::try_from(group_rows).unwrap();
+    let total_rows = group_rows * 2 + 1;
+    let mut record = LogRecord::default();
+    for id in 1..=total_rows {
+        record.exec_id = id;
+        exporter.export(&record).unwrap();
+    }
+    exporter.finalize().unwrap();
+
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap()).unwrap();
+    let sizes: Vec<_> = reader
+        .metadata()
+        .row_groups()
+        .iter()
+        .map(parquet::file::metadata::RowGroupMetaData::num_rows)
+        .collect();
+    assert_eq!(sizes, [group_rows, group_rows, 1]);
+    let mut expected = 1..=total_rows;
+    for batch in reader.build().unwrap() {
+        let batch = batch.unwrap();
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        for id in ids {
+            assert_eq!(id.unwrap(), expected.next().unwrap());
+        }
+    }
+    assert!(expected.next().is_none());
+}
+
+#[test]
 fn default_schema_keeps_column_types_and_optional_metrics() {
     use crate::model::SourceDuration;
     use arrow_schema::DataType;

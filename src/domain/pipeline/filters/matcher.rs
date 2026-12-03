@@ -1,6 +1,7 @@
 //! Parser-independent predicates used by the filter pipeline.
 
 use crate::model::LogRecord;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub(super) enum Predicate {
@@ -13,7 +14,7 @@ pub(super) enum Predicate {
     TimestampAtLeast(String),
     TimestampAtMost(String),
     SqlContains(String),
-    ExecId(i64),
+    ExecIds(HashSet<i64>),
     RuntimeAtLeast(f32),
     RowCountAtLeast(u32),
 }
@@ -30,7 +31,7 @@ impl Predicate {
             Self::TimestampAtLeast(expected) => record.ts >= *expected,
             Self::TimestampAtMost(expected) => record.ts <= *expected,
             Self::SqlContains(expected) => record.sql.contains(expected),
-            Self::ExecId(expected) => record.exec_id == *expected,
+            Self::ExecIds(ids) => ids.contains(&record.exec_id),
             Self::RuntimeAtLeast(expected) => record.exectime >= *expected,
             Self::RowCountAtLeast(expected) => record.rowcount >= *expected,
         }

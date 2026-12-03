@@ -27,6 +27,9 @@ type Record<T = LogRecord> = Result<T, InputParseError>;
 type RecordIterator<T = LogRecord> = Box<dyn Iterator<Item = Record<T>> + Send>;
 type StatsRecord = (LogRecord, Option<f64>);
 
+// Below this size most files fit in one prefetch batch, leaving little work to overlap.
+const MIN_PREFETCH_BYTES: u64 = 32 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputFormat {
     SqlLog,
@@ -118,7 +121,11 @@ pub(crate) fn export_records(
     let read_directly = cfg!(all(target_os = "linux", target_env = "gnu"))
         && plain_csv
         && format == InputFormat::SqlLog;
-    if read_directly || !path.is_file() {
+    if read_directly
+        || !path
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() >= MIN_PREFETCH_BYTES)
+    {
         return Ok(records);
     }
     Ok(prefetch::prefetch(records))
