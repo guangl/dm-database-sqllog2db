@@ -149,8 +149,7 @@ fn dispatch() -> Result<CommandOutcome> {
             cli::stats::handle_stats_with_detail(
                 &cfg,
                 top,
-                range.from,
-                range.to,
+                range,
                 cli.verbose,
                 rank_by,
                 min_calls,

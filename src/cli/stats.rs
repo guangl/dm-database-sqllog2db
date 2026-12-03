@@ -1,6 +1,7 @@
 //! Stats 子命令入口：合并 CLI 与配置选项后委托 `crate::stats::run_stats`。
 
 use crate::config::Config;
+use crate::domain::time_range::TimeRange;
 use crate::error::Result;
 use crate::stats::config::RankBy;
 
@@ -31,19 +32,19 @@ pub fn handle_stats(
     from: Option<String>,
     to: Option<String>,
 ) -> Result<()> {
-    handle_stats_with_detail(cfg, top, from, to, false, RankBy::Count, 1)
+    handle_stats_with_detail(cfg, top, TimeRange { from, to }, false, RankBy::Count, 1)
 }
 
 pub(super) fn handle_stats_with_detail(
     cfg: &Config,
     top: Option<u32>,
-    from: Option<String>,
-    to: Option<String>,
+    range: TimeRange,
     verbose: bool,
     rank_by: RankBy,
     min_calls: u64,
 ) -> Result<()> {
-    let (effective_top, effective_from, effective_to) = merge_stats_options(cfg, top, from, to);
+    let (effective_top, effective_from, effective_to) =
+        merge_stats_options(cfg, top, range.from, range.to);
 
     let mut merged_cfg = cfg.clone();
     merged_cfg.stats.top = Some(effective_top);
