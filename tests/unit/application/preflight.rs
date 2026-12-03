@@ -136,3 +136,33 @@ fn test_check_csv_existing_writable_file() {
     let result = check(&cfg);
     assert!(!result.has_errors());
 }
+
+#[test]
+fn preflight_reuses_ordered_inputs_and_excludes_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.log");
+    let b = dir.path().join("b.log");
+    let errors = dir.path().join("errors.log");
+    let diagnostic = dir.path().join("diagnostic.log");
+    for path in [&b, &a, &errors, &diagnostic] {
+        std::fs::write(path, "").unwrap();
+    }
+
+    let mut cfg = config_with_log_dir(dir.path().to_str().unwrap());
+    cfg.sqllog.inputs.push(b.to_str().unwrap().to_owned());
+    cfg.logging = Some(crate::config::LoggingConfig {
+        file: Some(diagnostic.to_str().unwrap().to_owned()),
+        ..Default::default()
+    });
+    cfg.error = Some(crate::config::ErrorLogConfig {
+        file: errors.to_str().unwrap().to_owned(),
+    });
+
+    let preflight = check(&cfg);
+    assert!(!preflight.has_errors());
+    assert_eq!(preflight.files, vec![a, b]);
+    assert_eq!(
+        preflight.files,
+        crate::input::configured_files(&cfg).unwrap()
+    );
+}

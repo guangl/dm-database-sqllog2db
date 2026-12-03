@@ -35,7 +35,7 @@ src/
 
 `tests/unit/` 按同样的 `application/`、`domain/`、`infrastructure/`、`input/`、`cli/`、`config/` 和 `stats/` 层级组织，测试路径与生产代码职责一一对应。
 
-导出器公共接口和统计位于 `infrastructure/output/mod.rs`，后端选择与管理位于 `infrastructure/output/manager.rs`；CSV 生命周期与字段序列化分为两个文件，Parquet 使用单文件实现。应用编排位于 `application/`；字段投影定义集中在 `domain/pipeline/output.rs`。
+`domain/pipeline/output.rs` 定义导出字段、配置名和默认顺序。`infrastructure/output/fields.rs` 根据配置生成投影，提供记录字段值供后端编码。CSV 的行缓冲、引号转义和整数编码位于 `infrastructure/output/csv/row.rs`。
 
 ## 从哪里开始阅读
 
@@ -45,8 +45,8 @@ src/
 | 配置如何生效 | `src/cli/runtime.rs`、`src/config/` | 加载配置、应用 CLI 覆盖、校验、初始化日志 |
 | 配置如何生成 | `src/cli/init.rs` | 集中完成文件写入、交互问答、TOML 渲染 |
 | 一次导出如何运行 | `src/application/engine/mod.rs` | 输入解析 → 事务预扫描 → 执行 → 汇总 |
-| 驱动共享什么 | `src/application/engine/context.rs` | 配置、Pipeline、字段投影、参数替换选项和结果类型 |
-| 输入如何解析 | `src/infrastructure/input/mod.rs`、`src/infrastructure/input/adapters/` | 格式识别、feature-gated 解析器适配和有界预取 |
+| 哪些文件会被导出 | `src/application/preflight.rs`、`src/infrastructure/input/resolver.rs` | 展开路径、排序去重、排除工具自身的诊断日志 |
+| 输入如何解析 | `src/infrastructure/input/mod.rs`、`src/infrastructure/input/adapters/` | 格式识别与按 feature 编译的解析器适配 |
 | 统一记录模型 | `src/domain/model.rs` | 将不同日志格式映射为处理链共用的 `LogRecord` |
 | 单条记录如何处理 | `src/application/engine/record.rs` | 过滤、参数缓存维护、参数回填、导出和错误计数 |
 | 参数如何替换 | `src/domain/pipeline/normalizer.rs` | PARAMS 解析、占位符替换、session/statement 关联 |
@@ -61,16 +61,17 @@ main → cli::run
          ├─ init     → cli/init.rs → 配置文件
          ├─ validate → config → cli/validate
          ├─ stats    → stats/runner → scanner → 聚合结果
-         └─ run      → engine::run
-                         ├─ prepare：发现文件、事务预扫描、并发预算
-                         ├─ context：构建共享运行配置
-                         ├─ streaming → adapter → LogRecord → pipeline → exporter
-                         └─ report：汇总结果、写错误日志
+         └─ run      → preflight → engine::run_with_files
+                         ├─ prepare     事务预扫描
+                         ├─ sequential  按文件顺序驱动 RecordWriter
+                         │                adapter → LogRecord → pipeline → exporter
+                         ├─ progress    逐文件进度与写出速率
+                         └─ report      运行汇总与错误日志
 ```
 
 - `main.rs` 只调用 CLI 并应用退出码。命令分派和终端错误格式放在 `cli/`，业务模块无需依赖 CLI。
-- `application/engine/mod.rs` 管理一次导出的生命周期；驱动依赖 `context.rs` 中的共享类型，不反向依赖编排实现。
-- `infrastructure/input/resolver.rs` 中的 `InputResolver` 负责输入文件发现与排序；`infrastructure/input/mod.rs` 只负责格式识别、适配器选择和有界预取；`infrastructure/input/adapters/` 下的适配器隔离外部解析器依赖；`application/scanner.rs` 提供预扫描和统计使用的扫描接口。
+- CLI 的 `run` 将预检得到的文件列表直接交给导出引擎，因此目录或 glob 只需展开一次。库入口 `engine::run` 和 `stats` 通过 `input::configured_files` 使用相同的排序、去重和诊断日志排除规则。
+- `infrastructure/input/mod.rs` 根据首个非空白字节选择解析器。`input/adapters/` 将解析器事件转换为统一记录，`input/prefetch.rs` 管理批次队列及后台线程的退出，`input/error.rs` 提供输入诊断。
 - `domain/model.rs` 定义解析器无关的 `LogRecord`。过滤、归一化、统计和导出只依赖这个模型，因此新增日志格式不会把外部解析器类型传播到核心模块。
 - 解析器通过 Cargo feature 控制：`sqllog`、`driver-jdbc`、`driver-dm-provider` 和聚合 feature `all-parsers`。新增格式时增加一个 feature、在 `infrastructure/input/adapters/` 增加适配器，并在 `infrastructure/input/mod.rs` 增加格式选择分支即可。
 - `config/` 聚合配置并负责校验，过滤、归一化、字段投影与统计选项由对应功能模块定义。
@@ -78,7 +79,7 @@ main → cli::run
 
 ## 执行路径
 
-CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐文件导出，直接写入配置的单个输出文件。普通文件由一个解析线程预读，单个写入器按顺序消费；队列最多两个批次，每批最多 512 条，按约 1 MiB 的记录容量提前发送。超长单条记录可能超过此目标；stdin 等特殊输入保持同步读取。两种格式共用文件进度、记录速率和错误统计；除 `--quiet` 外均启用进度展示，非终端输出由 indicatif 自动隐藏。
+CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐文件导出，直接写入配置的单个输出文件。普通文件可由一个解析线程预读，单个写入器按顺序消费。队列最多容纳两个批次，每批最多 512 条，记录容量累计到约 1 MiB 时也会发送。单条超长记录可以超过这一目标。特殊输入同步读取。在使用 glibc 的 Linux 上，直接将 SQL 日志导出为 CSV 且未启用过滤或参数替换时也采用同步读取。
 
 输入切块、输出按行拆分和 CSV 专用并发路径已移除。旧 `max_rows_per_file` 配置会报错，需删除该字段。
 
@@ -86,11 +87,7 @@ CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐�
 
 `Pipeline` 通过 `LogProcessor` 链执行过滤；空管道使用快速路径。事务级过滤由 `application/engine/prepare.rs` 预扫描命中的事务 ID，再将结果交给主处理阶段。
 
-参数替换拆为三个职责：
-
-`domain/pipeline/normalizer.rs` 集中解析 PARAMS、处理占位符并维护 session/statement 参数关联，按配置的标签决定是否回填。
-
-PARAMS 记录即使被过滤，仍可能需要更新参数缓存。回填结果写入调用方复用的 scratch 缓冲。实现位于 `domain::pipeline::normalizer`，并通过兼容导出保留原有 `pipeline::normalizer` 访问方式。
+参数绑定以 session 和 statement 为键，进入下一个文件时清空。即使 PARAMS 记录被过滤，也会更新缓存，后续通过过滤的执行记录仍能回填。`normalizer/params.rs` 解析绑定值，`normalizer/placeholders.rs` 识别引号外的 `?` 和 `:N` 并写入可复用的缓冲区。`domain/pipeline/normalizer.rs` 负责按标签和缓存选择是否回填。
 
 ## 导出与内存
 
@@ -111,7 +108,7 @@ PARAMS 记录即使被过滤，仍可能需要更新参数缓存。回填结果�
 
 ## 修改与验证
 
-新增输出后端从 `infrastructure/output/` 开始；修改执行策略从 `application/engine/sequential.rs` 开始；增加参数语法从 `domain/pipeline/normalizer.rs` 开始；新增日志格式从 `Cargo.toml` 的 feature 和 `infrastructure/input/adapters/` 适配器开始。新增命令应让 CLI 负责参数与展示，让对应领域模块负责处理流程。
+新增输出后端从 `infrastructure/output/` 开始；修改执行策略从 `application/engine/sequential.rs` 开始；增加参数语法从 `domain/pipeline/normalizer/` 开始；新增日志格式从 `Cargo.toml` 的 feature 和 `infrastructure/input/adapters/` 适配器开始。新增命令应让 CLI 负责参数与展示，让对应领域模块负责处理流程。
 
 所有测试实现统一放在根目录 `tests/`：`tests/unit/` 按 `src/` 模块层次组织 Rust 单元测试，根目录的 `.rs` 文件是 Cargo 集成测试，`tests/python/` 是检查脚本的测试。生产模块仅通过 `#[cfg(test)]` 与 `#[path]` 引用单元测试文件，保留对私有实现的测试能力。测试辅助函数也放在测试目录；性能基准仍在 `benches/`。本地检查：
 

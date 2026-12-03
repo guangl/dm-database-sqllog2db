@@ -3,17 +3,6 @@ use crate::config::Config;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// 构造一个用于记录级单元测试的 `RunContext`：空 pipeline、全字段掩码。
-fn make_test_ctx(cfg: &Config, do_normalize: bool) -> super::context::RunContext<'_> {
-    super::context::RunContext {
-        cfg,
-        pipeline: crate::pipeline::Pipeline::new(),
-        do_normalize,
-        normalize_tags: vec!["SEL".to_string()],
-        placeholder_override: None,
-    }
-}
-
 #[test]
 fn test_include_performance_metrics_false_csv_excludes_pm_columns() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -168,101 +157,13 @@ fn test_multi_file_merge_consistent() {
     );
 }
 
-// ── Gap 1: normalize_and_export with passes=false + do_normalize=true ──────────
-//
-// 行为要求：当 passes=false 且 do_normalize=true 且 record.tag.is_none() 时，
-// 函数应更新 params_buffer（不导出），返回 ExportAction::Continue，
-// records_in_file 保持为 0。
-#[test]
-fn test_normalize_and_export_filtered_params_updates_buffer() {
-    use super::record::{ExportAction, normalize_and_export};
-    use crate::error::ErrorStats;
-    use crate::exporter::CsvExporter;
-    use crate::exporter::ExporterManager;
-    use crate::model::LogRecord;
-    use crate::pipeline::normalizer::ParamBuffer;
-
-    let dir = tempfile::TempDir::new().unwrap();
-    let csv_path = dir.path().join("out.csv");
-
-    let exporter = CsvExporter::new(&csv_path);
-    let mut manager = ExporterManager::from_csv(exporter);
-    manager.initialize().unwrap();
-
-    // PARAMS 记录：tag=None，sql 包含 PARAMS(…) 语法
-    let record = LogRecord {
-        ts: "2024-01-01 00:00:00.000".to_string(),
-        tag: None,
-        ep: 0,
-        sess_id: "sess_gap1".to_string(),
-        thrd_id: "t1".to_string(),
-        username: "usr".to_string(),
-        trxid: "tx1".to_string(),
-        statement: "stmt_gap1".to_string(),
-        appname: "app".to_string(),
-        client_ip: "127.0.0.1".to_string(),
-        sql: "PARAMS(SEQNO, TYPE, DATA)={(0, VARCHAR, 'hello')}".to_string(),
-        source_duration: None,
-        exectime: 0.0,
-        rowcount: 0,
-        exec_id: 0,
-    };
-
-    let mut params_buffer: ParamBuffer = ParamBuffer::new();
-    let mut ns_scratch: Vec<u8> = Vec::new();
-
-    // do_normalize=true：PARAMS buf 应被更新
-    let cfg = Config::default();
-    let ctx = make_test_ctx(&cfg, true);
-    let env = super::record::ExportEnv {
-        ctx: &ctx,
-        include_pm: true,
-        file_path: "test_file.log",
-    };
-    let mut state = super::record::LoopState {
-        params_buffer: &mut params_buffer,
-        ns_scratch: &mut ns_scratch,
-        records_in_file: 0,
-        file_stats: ErrorStats::default(),
-    };
-    let action = normalize_and_export(
-        &env,
-        &record,
-        &mut manager,
-        &mut state,
-        false, // passes=false → 不导出
-    );
-
-    // 必须返回 Continue（不是 BreakFatal）
-    assert!(
-        matches!(action, ExportAction::Continue),
-        "passes=false 路径应返回 Continue"
-    );
-    // 不应有任何记录被导出
-    assert_eq!(
-        state.records_in_file, 0,
-        "passes=false 时 records_in_file 应保持为 0，实际为 {}",
-        state.records_in_file
-    );
-    // params_buffer 应已被更新（PARAMS 记录已解析入缓冲区）
-    assert!(
-        params_buffer
-            .get("sess_gap1")
-            .and_then(|inner| inner.get("stmt_gap1"))
-            .is_some(),
-        "passes=false+do_normalize=true 下 PARAMS 记录应写入 params_buffer，\
-         但 key (sess_gap1, stmt_gap1) 不存在; outer keys={:?}",
-        params_buffer.keys().collect::<Vec<_>>()
-    );
-}
-
 // ── PROG-01/02: 进度条模板单元测试 ────────────────────────────────────────────
 
 /// 验证 `make_progress_bar(true, 3)` 返回 `Some(pb)`，
 /// `pb.length() == Some(3)`，`pb.position() == 0`，模板设置不 panic。
 #[test]
 fn test_progress_bar_template() {
-    let pb = super::prepare::make_progress_bar(true, 3);
+    let pb = super::progress::make_progress_bar(true, 3);
     assert!(pb.is_some(), "show_progress=true 应返回 Some(ProgressBar)");
     let pb = pb.unwrap();
     assert_eq!(
@@ -285,7 +186,7 @@ fn test_progress_bar_template() {
 /// 验证 `make_progress_bar(false, 3)` 返回 `None`。
 #[test]
 fn test_progress_bar_disabled() {
-    let pb = super::prepare::make_progress_bar(false, 3);
+    let pb = super::progress::make_progress_bar(false, 3);
     assert!(
         pb.is_none(),
         "show_progress=false 应返回 None，实际返回了 Some"
@@ -362,7 +263,6 @@ fn test_hint_output() {
             error_file: None,
             elapsed: 0.1,
             processed_files: &[],
-            total_records: 0,
         },
         &stats,
     );
@@ -422,6 +322,7 @@ fn test_run_summary() {
     let stats = ErrorStats {
         total_errors: 2,
         parse_errors: 2,
+        records_exported: 10,
         filtered_out: 5,
         by_type: {
             let mut m = std::collections::HashMap::new();
@@ -439,159 +340,10 @@ fn test_run_summary() {
             error_file: None,
             elapsed: 1.5,
             processed_files: &[],
-            total_records: 10,
         },
         &stats,
     );
 }
-// ── Group 1-4: collector.rs 全分支单元测试 ──────────────────────────────────
-
-#[derive(Debug)]
-struct AlwaysFail;
-impl crate::pipeline::LogProcessor for AlwaysFail {
-    fn process(&self, _: &crate::model::LogRecord) -> bool {
-        false
-    }
-}
-
-// Group 1 — InvalidPath 错误路径（collector.rs lines 26-34）
-// 传入不存在路径应返回 Err(Error::Parser(ParserError::InvalidPath { .. }))
-#[test]
-fn test_collector_invalid_path_returns_error() {
-    use crate::pipeline::Pipeline;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
-    let pipeline = Pipeline::default();
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let result = collector::collect_log_file(
-        std::path::Path::new("/nonexistent/absolutely/not/there.log"),
-        &pipeline,
-        false,
-        None,
-        &interrupted,
-    );
-    assert!(result.is_err(), "不存在路径应返回 Err，实际: {result:?}");
-    assert!(
-        matches!(
-            result.unwrap_err(),
-            crate::error::Error::Parser(crate::error::ParserError::InvalidPath { .. })
-        ),
-        "应匹配 ParserError::InvalidPath"
-    );
-}
-
-// Group 2 — parse error 累积循环（collector.rs lines 41-63）
-// 含无效行的日志文件应累积 parse_errors 计数，rows 为空
-#[test]
-fn test_collector_parse_error_accumulation() {
-    use crate::pipeline::Pipeline;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
-    let dir = tempfile::TempDir::new().unwrap();
-    let log_path = dir.path().join("bad.log");
-    std::fs::write(&log_path, "not a valid log line\nalso invalid\n").unwrap();
-    let pipeline = Pipeline::default();
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let (rows, stats) =
-        collector::collect_log_file(&log_path, &pipeline, false, None, &interrupted)
-            .expect("collect_log_file 应不返回 Err");
-    assert!(
-        rows.is_empty(),
-        "全部非法行应不产生记录，实际 rows.len()={}",
-        rows.len()
-    );
-    // 流式迭代器逐条产出 Result：两行非法文本因缺少有效时间戳起始行被归并为一个解析失败的
-    // 记录块，计入一次 parse_errors（与旧的整文件丢弃语义不同，好记录不会被坏记录连带丢弃）。
-    assert_eq!(
-        stats.parse_errors, 1,
-        "非法记录块应计入 parse_errors，实际: {}",
-        stats.parse_errors
-    );
-}
-
-// Group 3 — !needs_processing 过滤分支（collector.rs lines 74-76）
-// AlwaysFail 处理器 + DML 记录（tag.is_some()）+ do_normalize=false
-// 使 passes=false 且 needs_processing=false，触发 early return
-#[test]
-fn test_collector_not_needed_filtering() {
-    use crate::pipeline::Pipeline;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
-    let dir = tempfile::TempDir::new().unwrap();
-    let log_path = dir.path().join("dml.log");
-    let valid_dml = "2025-01-15 10:30:28.001 (EP[0] sess:0x0001 user:TESTUSER trxid:1 stmt:0x1 appname:App ip:10.0.0.1) [SEL] SELECT id FROM t. EXECTIME: 5(ms) ROWCOUNT: 1(rows) EXEC_ID: 1.\n";
-    std::fs::write(&log_path, valid_dml).unwrap();
-
-    let mut pipeline = Pipeline::new();
-    pipeline.add(Box::new(AlwaysFail));
-    assert!(!pipeline.is_empty(), "AlwaysFail 添加后 pipeline 应非空");
-
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let (rows, _parse_errors) =
-        collector::collect_log_file(&log_path, &pipeline, false, None, &interrupted)
-            .expect("collect_log_file 应 Ok");
-    assert!(
-        rows.is_empty(),
-        "AlwaysFail 过滤所有记录，rows 应为空，实际 {}",
-        rows.len()
-    );
-}
-
-// Group 4 — 被过滤的 PARAMS else 分支（collector.rs lines 91-100）
-// AlwaysFail 处理器 + PARAMS 记录（tag.is_none()）+ do_normalize=true
-// 使 passes=false 但 needs_processing=true，触发 compute_normalized 更新 params_buf 但不 push 到 rows
-#[test]
-fn test_collector_filtered_params_normalize() {
-    use crate::pipeline::Pipeline;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
-    let dir = tempfile::TempDir::new().unwrap();
-    let log_path = dir.path().join("params.log");
-    let params_line = "2025-01-15 10:30:28.010 (EP[0] sess:0x0001 user:TESTUSER trxid:1 stmt:0x2 appname:App ip:10.0.0.1) PARAMS(SEQNO, TYPE, DATA)={(0, VARCHAR, 'testvalue')}\n";
-    std::fs::write(&log_path, params_line).unwrap();
-
-    let mut pipeline = Pipeline::new();
-    pipeline.add(Box::new(AlwaysFail));
-
-    let interrupted = Arc::new(AtomicBool::new(false));
-    // do_normalize=true 使被过滤的 PARAMS 行仍走 compute_normalized 分支
-    let (rows, _parse_errors) =
-        collector::collect_log_file(&log_path, &pipeline, true, None, &interrupted)
-            .expect("collect_log_file 应 Ok");
-    assert!(
-        rows.is_empty(),
-        "AlwaysFail 过滤 PARAMS 记录，rows 应为空，实际 {}",
-        rows.len()
-    );
-}
-
-// interrupted=true 在第一条记录前命中 break 分支（collector.rs line 42-44）
-#[test]
-fn test_collector_interrupted_returns_empty() {
-    use crate::pipeline::Pipeline;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    let dir = tempfile::TempDir::new().unwrap();
-    let log_path = dir.path().join("data.log");
-    let valid_dml = "2025-01-15 10:30:28.001 (EP[0] sess:0x0001 user:TESTUSER trxid:1 stmt:0x1 appname:App ip:10.0.0.1) [SEL] SELECT id FROM t. EXECTIME: 5(ms) ROWCOUNT: 1(rows) EXEC_ID: 1.\n";
-    std::fs::write(&log_path, valid_dml).unwrap();
-    let pipeline = Pipeline::default();
-    let interrupted = Arc::new(AtomicBool::new(true));
-    interrupted.store(true, Ordering::Release);
-    let (rows, _stats) =
-        collector::collect_log_file(&log_path, &pipeline, false, None, &interrupted)
-            .expect("collect_log_file 应 Ok");
-    assert!(
-        rows.is_empty(),
-        "interrupted=true 应使循环立即 break，rows 应为空"
-    );
-}
-
 #[test]
 fn test_min_row_count_zero_matches_all_records() {
     use crate::pipeline::FiltersFeature;
@@ -620,7 +372,10 @@ fn test_min_row_count_zero_matches_all_records() {
         ..Config::default()
     };
 
-    let matched = super::prepare::scan_log_file_for_matches(logfile.to_str().unwrap(), &cfg);
+    let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
+        cfg.filter.as_ref().unwrap(),
+    );
+    let matched = super::prepare::scan_for_trxids_by_transaction_filters(&[logfile], &filters);
     assert_eq!(
         matched.included.len(),
         3,
@@ -662,138 +417,20 @@ fn test_scan_for_trxids_by_transaction_filters_dedup_across_files() {
         ..Config::default()
     };
 
-    let mut matched = super::prepare::scan_for_trxids_by_transaction_filters(&[file1, file2], &cfg)
-        .included
-        .into_iter()
-        .collect::<Vec<_>>();
+    let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
+        cfg.filter.as_ref().unwrap(),
+    );
+    let mut matched =
+        super::prepare::scan_for_trxids_by_transaction_filters(&[file1, file2], &filters)
+            .included
+            .into_iter()
+            .collect::<Vec<_>>();
     matched.sort();
     assert_eq!(
         matched,
         vec!["0".to_string(), "1".to_string(), "2".to_string()],
         "跨文件应返回去重后的 trxid 列表，实际: {matched:?}"
     );
-}
-
-// ── 测试助手：线程内解析单文件并收集记录为 Vec（原 collector.rs，仅测试使用）──
-
-mod collector {
-    use crate::error::{Error, ErrorStats, ParserError, Result};
-    use crate::input::open_log_file;
-    use crate::model::LogRecord;
-    use crate::pipeline::Pipeline;
-    use crate::pipeline::normalizer::ParamBuffer;
-    use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    /// 收集到的记录与其可选归一化 SQL。
-    type CollectedRows = Vec<(LogRecord, Option<String>)>;
-
-    /// 收集过程中的可变状态（scratch 缓冲 + 结果 + 统计）。
-    #[derive(Default)]
-    struct CollectState {
-        params_buf: ParamBuffer,
-        ns_scratch: Vec<u8>,
-        rows: CollectedRows,
-        file_stats: ErrorStats,
-    }
-
-    /// 线程内解析单个日志文件，收集记录为 Vec，不写出到任何存储。
-    pub(super) fn collect_log_file(
-        file: &Path,
-        pipeline: &Pipeline,
-        do_normalize: bool,
-        placeholder_override: Option<bool>,
-        interrupted: &Arc<AtomicBool>,
-    ) -> Result<(CollectedRows, ErrorStats)> {
-        // Parse the file, distinguishing IO / not-found errors (file-level, propagated as Err)
-        // from per-record parse errors (logged + skipped, file processing continues).
-        // We do not pre-check file.exists() to avoid the TOCTOU race where the file could
-        // disappear between the check and the open — instead we inspect the error variant.
-        let records = match open_log_file(file) {
-            Ok(it) => it,
-            Err(e) => {
-                return Err(Error::Parser(ParserError::InvalidPath {
-                    path: file.to_path_buf(),
-                    reason: e.to_string(),
-                    line_number: None,
-                }));
-            }
-        };
-
-        let mut state = CollectState::default();
-        for result in records {
-            if interrupted.load(Ordering::Acquire) {
-                break;
-            }
-            let record = match result {
-                Ok(r) => r,
-                Err(e) => {
-                    log::warn!(
-                        "collect_log_file: skipping malformed record in '{}': {e}",
-                        file.display()
-                    );
-                    state.file_stats.add_parse_error();
-                    continue;
-                }
-            };
-            process_record(
-                &mut state,
-                record,
-                pipeline,
-                do_normalize,
-                placeholder_override,
-            );
-        }
-        Ok((state.rows, state.file_stats))
-    }
-
-    fn process_record(
-        state: &mut CollectState,
-        record: LogRecord,
-        pipeline: &Pipeline,
-        do_normalize: bool,
-        placeholder_override: Option<bool>,
-    ) {
-        let passes = pipeline.is_empty() || pipeline.run_with_meta(&record);
-        let needs_processing = passes || (do_normalize && record.tag.is_none());
-        if !needs_processing {
-            state.file_stats.filtered_out += 1;
-            return;
-        }
-        if passes {
-            let normalized =
-                if do_normalize && (!state.params_buf.is_empty() || record.tag.is_none()) {
-                    crate::pipeline::compute_normalized(
-                        &record,
-                        &record.sql,
-                        &mut state.params_buf,
-                        &[
-                            "INS".to_string(),
-                            "UPD".to_string(),
-                            "DEL".to_string(),
-                            "SEL".to_string(),
-                        ],
-                        placeholder_override,
-                        &mut state.ns_scratch,
-                    )
-                    .map(str::to_owned)
-                } else {
-                    None
-                };
-            state.rows.push((record, normalized));
-        } else {
-            state.file_stats.filtered_out += 1;
-            let _ = crate::pipeline::compute_normalized(
-                &record,
-                &record.sql,
-                &mut state.params_buf,
-                &[],
-                placeholder_override,
-                &mut state.ns_scratch,
-            );
-        }
-    }
 }
 
 /// 同一事务的 SQL 分布在不同文件，排除条件必须优先于包含条件与显式 ID。
@@ -865,8 +502,9 @@ fn test_two_group_transaction_filters_across_files() {
 
 #[test]
 fn csv_and_parquet_share_file_progress_and_single_output() {
-    use super::context::{Console, build_run_context};
+    use super::progress::Console;
     use super::sequential::run_sequential;
+    use crate::pipeline::Pipeline;
     for format in ["csv", "parquet"] {
         let dir = tempfile::tempdir().unwrap();
         let files: Vec<_> = ["a.log", "b.log"].map(|name| dir.path().join(name)).into();
@@ -879,23 +517,158 @@ fn csv_and_parquet_share_file_progress_and_single_output() {
             output.to_str().unwrap()
         ))
         .unwrap();
-        let progress = super::prepare::make_progress_bar(true, files.len()).unwrap();
+        let progress = super::progress::make_progress_bar(true, files.len()).unwrap();
         let console = Console {
             quiet: false,
             verbose: true,
             pb: Some(&progress),
         };
-        let (counts, stats) = run_sequential(
-            &build_run_context(&cfg),
+        let output_stats = run_sequential(
+            &cfg,
+            &Pipeline::default(),
             &files,
             &console,
             &Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
         assert_eq!(progress.position(), 2, "{format}");
-        assert_eq!(counts.iter().map(|(_, n)| n).sum::<usize>(), 2);
-        assert!(!stats.has_errors());
+        assert_eq!(output_stats.files.iter().map(|(_, n)| n).sum::<usize>(), 2);
+        assert_eq!(output_stats.stats.records_exported, 2);
+        assert!(!output_stats.stats.has_errors());
         assert!(output.metadata().unwrap().len() > 0);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }
+}
+
+const SELECT_RECORD: &str = "2025-01-15 10:30:28.011 (EP[0] sess:0x1 user:U trxid:1 stmt:0x2 appname:A ip:10.0.0.1) [SEL] SELECT ?. EXECTIME: 2(ms) ROWCOUNT: 1(rows) EXEC_ID: 101.\n";
+
+fn csv_config(dir: &std::path::Path, options: &str) -> Config {
+    toml::from_str(&format!(
+        "{options}\n[sqllog]\ninputs = [{:?}]\n[exporter.csv]\nfile = {:?}\n",
+        dir.to_str().unwrap(),
+        dir.join("out.csv").to_str().unwrap()
+    ))
+    .unwrap()
+}
+
+#[test]
+fn filtered_params_apply_only_within_the_same_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let params = "2025-01-15 10:30:28.010 (EP[0] sess:0x1 user:U trxid:1 stmt:0x2 appname:A ip:10.0.0.1) PARAMS(SEQNO, TYPE, DATA)={(0, VARCHAR, 'alice')}\n";
+    let update = SELECT_RECORD.replace("[SEL]", "[UPD]");
+    std::fs::write(
+        dir.path().join("a.log"),
+        format!("{params}{update}{SELECT_RECORD}"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("b.log"), SELECT_RECORD).unwrap();
+    let cfg = csv_config(
+        dir.path(),
+        "[filter.include]\ntags = ['SEL']\n[replace_parameters]\n[output]\nfields = ['sql','normalized_sql']",
+    );
+    let stats = handle_run(&cfg, true, false, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(stats.filtered_out, 2);
+    assert_eq!(stats.records_exported, 2);
+    assert_eq!(stats.parse_errors, 0);
+    let csv = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+    let rows: Vec<_> = csv.lines().skip(1).collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].contains("SELECT 'alice'"), "{csv}");
+    assert!(!rows[1].contains("alice"), "{csv}");
+}
+
+#[test]
+fn interruption_is_observed_while_every_record_is_filtered() {
+    use crate::pipeline::{LogProcessor, Pipeline};
+    use std::sync::atomic::Ordering;
+
+    #[derive(Debug)]
+    struct InterruptAndReject(Arc<AtomicBool>);
+    impl LogProcessor for InterruptAndReject {
+        fn process(&self, _: &crate::model::LogRecord) -> bool {
+            self.0.store(true, Ordering::Release);
+            false
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("filtered.log");
+    let records = 2050;
+    std::fs::write(&file, SELECT_RECORD.repeat(records)).unwrap();
+    let cfg = csv_config(dir.path(), "");
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let mut pipeline = Pipeline::new();
+    pipeline.add(Box::new(InterruptAndReject(interrupted.clone())));
+    let console = super::progress::Console {
+        quiet: true,
+        verbose: false,
+        pb: None,
+    };
+    let result =
+        super::sequential::run_sequential(&cfg, &pipeline, &[file], &console, &interrupted)
+            .unwrap();
+    assert_eq!(result.stats.records_exported, 0);
+    assert!(result.stats.filtered_out > 0 && result.stats.filtered_out < records as u64);
+}
+
+#[test]
+fn missing_file_is_reported_and_later_inputs_still_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("removed.log");
+    let good = dir.path().join("good.log");
+    std::fs::write(&good, SELECT_RECORD).unwrap();
+    let cfg = csv_config(
+        dir.path(),
+        &format!(
+            "[error]\nfile = {:?}",
+            dir.path().join("errors.log").to_str().unwrap()
+        ),
+    );
+    let progress = indicatif::ProgressBar::hidden();
+    let console = super::progress::Console {
+        quiet: true,
+        verbose: false,
+        pb: Some(&progress),
+    };
+    let output = super::sequential::run_sequential(
+        &cfg,
+        &crate::pipeline::Pipeline::new(),
+        &[missing.clone(), good.clone()],
+        &console,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(output.files, [(missing, 0), (good, 1)]);
+    assert_eq!(progress.position(), 2);
+    let stats = output.stats;
+    assert_eq!(stats.records_exported, 1);
+    assert_eq!(stats.total_errors, 1);
+    assert_eq!(stats.parse_errors, 1);
+    assert_eq!(stats.parse_error_records.len(), 1);
+    assert!(
+        stats.parse_error_records[0]
+            .raw_truncated
+            .contains("removed.log")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_filename_survives_prescan_and_export() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"log-\xff.log"));
+    if let Err(error) = std::fs::write(&file, SELECT_RECORD) {
+        // Some filesystems, including APFS, only accept valid Unicode filenames.
+        if matches!(error.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)) {
+            return;
+        }
+        panic!("{error}");
+    }
+    let cfg = csv_config(dir.path(), "[filter.include]\nsql = ['SELECT']");
+    let stats = handle_run(&cfg, true, false, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(stats.parse_errors, 0);
+    assert_eq!(stats.records_exported, 1);
 }
