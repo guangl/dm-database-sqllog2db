@@ -2,6 +2,7 @@
 
 use crate::config::Config;
 use crate::error::Result;
+use crate::stats::config::RankBy;
 
 fn merge_stats_options(
     cfg: &Config,
@@ -30,7 +31,7 @@ pub fn handle_stats(
     from: Option<String>,
     to: Option<String>,
 ) -> Result<()> {
-    handle_stats_with_detail(cfg, top, from, to, false)
+    handle_stats_with_detail(cfg, top, from, to, false, RankBy::Count)
 }
 
 pub(super) fn handle_stats_with_detail(
@@ -39,6 +40,7 @@ pub(super) fn handle_stats_with_detail(
     from: Option<String>,
     to: Option<String>,
     verbose: bool,
+    rank_by: RankBy,
 ) -> Result<()> {
     let (effective_top, effective_from, effective_to) = merge_stats_options(cfg, top, from, to);
 
@@ -53,7 +55,7 @@ pub(super) fn handle_stats_with_detail(
         merged_cfg.stats.to
     );
 
-    crate::stats::run_stats_with_detail(&merged_cfg, effective_top, verbose)
+    crate::stats::run_stats_with_detail(&merged_cfg, effective_top, verbose, rank_by)
 }
 
 #[cfg(test)]

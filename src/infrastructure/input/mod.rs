@@ -88,8 +88,9 @@ impl fmt::Display for InputParseError {
 
 impl std::error::Error for InputParseError {}
 
-type Record = Result<LogRecord, InputParseError>;
-type RecordIterator = Box<dyn Iterator<Item = Record> + Send>;
+type Record<T = LogRecord> = Result<T, InputParseError>;
+type RecordIterator<T = LogRecord> = Box<dyn Iterator<Item = Record<T>> + Send>;
+type StatsRecord = (LogRecord, Option<f64>);
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,12 +104,26 @@ pub(crate) fn open_log_file(path: &Path) -> Result<RecordIterator, InputParseErr
     open_with_format(path, detect_input_format(path)?)
 }
 
+/// Keep the original EXECTIME for statistics before adapting SQL log records for export.
+pub(crate) fn open_stats_file(path: &Path) -> Result<RecordIterator<StatsRecord>, InputParseError> {
+    let format = detect_input_format(path)?;
+    #[cfg(feature = "sqllog")]
+    if format == InputFormat::SqlLog {
+        return sql_log::open(path, sql_log::with_duration);
+    }
+    // Driver events have no [ORA] tag, but still count as parsed in the scan summary.
+    let records = open_with_format(path, format)?;
+    Ok(Box::new(
+        records.map(|item| item.map(|record| (record, None))),
+    ))
+}
+
 fn open_with_format(path: &Path, format: InputFormat) -> Result<RecordIterator, InputParseError> {
     match format {
         InputFormat::SqlLog => {
             #[cfg(feature = "sqllog")]
             {
-                sql_log::open(path)
+                sql_log::open(path, LogRecord::from)
             }
             #[cfg(not(feature = "sqllog"))]
             {

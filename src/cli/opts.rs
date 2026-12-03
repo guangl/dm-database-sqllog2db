@@ -1,3 +1,4 @@
+use crate::stats::config::RankBy;
 use clap::{Parser, Subcommand};
 
 /// SQL log exporter tool for DM database
@@ -29,7 +30,7 @@ pub struct Cli {
         long = "verbose",
         global = true,
         conflicts_with = "quiet",
-        help = "Show scan details on stderr. Stats also reports full slow SQL, source file and session ID."
+        help = "Show scan details on stderr. Stats prints full SQL patterns, plus the full SQL, source file and session ID for slow executions."
     )]
     pub verbose: bool,
 
@@ -118,11 +119,14 @@ EXAMPLES:
     },
     /// Run statistical analysis on SQL log files
     #[command(
-        long_about = "Analyse DM database SQL log files and report slow SQL and high-frequency SQL patterns from [ORA] records.",
+        long_about = "Analyse [ORA] records to find slow executions and rank SQL patterns by call count or total execution time.",
         after_help = "\
 EXAMPLES:
     Run statistics with default top-20:
         sqllog2db stats ./sqllogs
+
+    Find SQL patterns with the highest total execution time:
+        sqllog2db stats ./sqllogs --rank-by total-time --top 10
 
     Limit output to top 5 per table:
         sqllog2db stats -c config.toml --top 5
@@ -140,6 +144,9 @@ EXAMPLES:
             help = "Number of top records per table. Must be >= 1 (default: 20)."
         )]
         top: Option<u32>,
+        /// Rank normalized SQL patterns by call count or cumulative execution time.
+        #[arg(long, value_enum, default_value_t = RankBy::Count)]
+        rank_by: RankBy,
     },
 }
 

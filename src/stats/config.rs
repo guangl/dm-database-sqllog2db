@@ -1,5 +1,15 @@
 //! Stats 子命令配置：时间段过滤字段与时间格式验证工具函数。
 
+/// Ranking metric for normalized SQL patterns in the stats report.
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+pub enum RankBy {
+    /// Number of executions.
+    #[default]
+    Count,
+    /// Sum of execution times across all calls to each pattern.
+    TotalTime,
+}
+
 /// Stats 子命令的配置字段：起止时间（可选）与 top-N 数量（可选）。
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct StatsConfig {

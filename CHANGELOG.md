@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `stats --rank-by total-time` 按 SQL 模式的累计执行耗时排名，并显示每种模式占时段内全部有效 `[ORA]` 执行耗时的百分比。默认按调用次数排名。
+
 ## [4.0.0] - 2026-12-02
 
 ### Added

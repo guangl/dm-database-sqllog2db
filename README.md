@@ -23,6 +23,9 @@
 # 从 [ORA] 记录中查看最慢的 10 条 SQL 和最高频的 10 种 SQL
 sqllog2db stats ./sqllogs --top 10
 
+# 从 [ORA] 记录中找出累计执行耗时最高的 10 种 SQL 模式
+sqllog2db stats ./sqllogs --rank-by total-time --top 10
+
 # 导出 CSV。将文件名换成 result.parquet 即可导出 Parquet
 sqllog2db run ./sqllogs -o result.csv
 ```

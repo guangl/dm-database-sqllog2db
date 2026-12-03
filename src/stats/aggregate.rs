@@ -1,8 +1,9 @@
-//! 统计聚合层：慢 SQL 最小堆 + 高频 SQL `HashMap`，支持单次扫描双侧聚合。
+//! 单次扫描，按单次执行耗时及归一化 SQL 模式生成排行榜。
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
+use super::config::RankBy;
 use crate::domain::time_range::TimeRange;
 use crate::model::LogRecord;
 
@@ -57,12 +58,35 @@ impl Ord for SlowSqlEntry {
     }
 }
 
-/// 高频 SQL 聚合状态（`HashMap` value）
+/// Aggregate timings for one normalized SQL pattern.
 #[derive(Debug)]
-struct AggState {
-    call_count: u64,
-    total_elapsed: f64,
-    max_elapsed: f32,
+pub(super) struct PatternStats {
+    pub call_count: u64,
+    pub total_elapsed_us: f64,
+    pub max_elapsed_us: f64,
+}
+
+impl PatternStats {
+    /// Rank at the microsecond precision shown in the report. Keep the unrounded
+    /// sum for computing averages and each pattern's share of the full window.
+    pub(super) fn ranked_total_us(&self) -> f64 {
+        self.total_elapsed_us.round_ties_even()
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the mean is a floating-point duration"
+    )]
+    pub(super) fn avg_elapsed_ms(&self) -> f64 {
+        self.total_elapsed_us / self.call_count as f64 / 1000.0
+    }
+}
+
+pub(super) struct RankedResults {
+    pub slow: Vec<RankedSlowSql>,
+    pub patterns: Vec<(String, PatternStats)>,
+    /// Includes patterns outside the displayed top N.
+    pub total_elapsed_us: f64,
 }
 
 /// 统计聚合器：单次扫描同时聚合慢 SQL（最小堆）与高频 SQL（`HashMap`）。
@@ -70,8 +94,9 @@ struct AggState {
 pub struct StatsAccumulator {
     pub(super) parsed: u64,
     pub(super) ora: u64,
+    pub(super) missing_timing: u64,
     slow_heap: BinaryHeap<Reverse<SlowSqlEntry>>,
-    freq_map: HashMap<String, AggState>,
+    patterns: HashMap<String, PatternStats>,
     top_n: usize,
     range: TimeRange,
 }
@@ -88,8 +113,9 @@ impl StatsAccumulator {
         Self {
             parsed: 0,
             ora: 0,
+            missing_timing: 0,
             slow_heap: BinaryHeap::new(),
-            freq_map: HashMap::new(),
+            patterns: HashMap::new(),
             top_n: top_n as usize,
             range: TimeRange { from, to },
         }
@@ -99,10 +125,15 @@ impl StatsAccumulator {
     ///
     /// 只处理 `[ORA]` 标签的记录（Oracle 兼容模式 SQL）；其他标签跳过。
     pub fn update(&mut self, record: &LogRecord) {
-        self.update_from(record, None);
+        self.update_from(record, None, Some(f64::from(record.exectime) * 1000.0));
     }
 
-    pub(super) fn update_from(&mut self, record: &LogRecord, file_index: Option<usize>) {
+    pub(super) fn update_from(
+        &mut self,
+        record: &LogRecord,
+        file_index: Option<usize>,
+        pattern_elapsed_us: Option<f64>,
+    ) {
         self.parsed += 1;
         if record.tag.as_deref() != Some("ORA") {
             return;
@@ -112,17 +143,21 @@ impl StatsAccumulator {
             return;
         }
         self.push_slow(record, file_index);
+        let Some(elapsed_us) = pattern_elapsed_us else {
+            self.missing_timing += 1;
+            return;
+        };
 
         let normalized_key = crate::stats::normalize::normalize_sql(&record.sql);
-        let freq_state = self.freq_map.entry(normalized_key).or_insert(AggState {
+        let stats = self.patterns.entry(normalized_key).or_insert(PatternStats {
             call_count: 0,
-            total_elapsed: 0.0,
-            max_elapsed: f32::NEG_INFINITY,
+            total_elapsed_us: 0.0,
+            max_elapsed_us: f64::NEG_INFINITY,
         });
-        freq_state.call_count += 1;
-        freq_state.total_elapsed += f64::from(record.exectime);
-        if record.exectime > freq_state.max_elapsed {
-            freq_state.max_elapsed = record.exectime;
+        stats.call_count += 1;
+        stats.total_elapsed_us += elapsed_us;
+        if elapsed_us > stats.max_elapsed_us {
+            stats.max_elapsed_us = elapsed_us;
         }
     }
 
@@ -149,8 +184,9 @@ impl StatsAccumulator {
     pub fn into_results(self) -> (Vec<SlowSqlRow>, Vec<FrequentSqlRow>) {
         // Keep the integer-millisecond representation of the original library API.
         use crate::exporter::f32_ms_to_i64;
-        let (slow, frequent) = self.into_ranked_results();
-        let slow = slow
+        let results = self.into_ranked_results(RankBy::Count);
+        let slow = results
+            .slow
             .into_iter()
             .map(|entry| SlowSqlRow {
                 sql_text: entry.row.sql_text,
@@ -158,22 +194,48 @@ impl StatsAccumulator {
                 timestamp: entry.row.timestamp,
             })
             .collect();
-        let frequent = frequent
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "preserve the library's f32-to-integer millisecond rounding"
+        )]
+        let frequent = results
+            .patterns
             .into_iter()
-            .map(|row| FrequentSqlRow {
-                normalized_sql: row.normalized_sql,
-                call_count: row.call_count,
-                avg_elapsed_ms: f32_ms_to_i64(row.avg_elapsed_ms),
-                max_elapsed_ms: f32_ms_to_i64(row.max_elapsed_ms),
+            .map(|(normalized_sql, stats)| FrequentSqlRow {
+                normalized_sql,
+                call_count: stats.call_count,
+                avg_elapsed_ms: f32_ms_to_i64(stats.avg_elapsed_ms() as f32),
+                max_elapsed_ms: f32_ms_to_i64((stats.max_elapsed_us / 1000.0) as f32),
             })
             .collect();
         (slow, frequent)
     }
 
-    pub(super) fn into_ranked_results(self) -> (Vec<RankedSlowSql>, Vec<FrequentSqlRow<f32>>) {
-        let slow_rows = build_slow_rows(self.slow_heap);
-        let freq_rows = build_freq_rows(self.freq_map, self.top_n);
-        (slow_rows, freq_rows)
+    pub(super) fn into_ranked_results(self, rank_by: RankBy) -> RankedResults {
+        let mut patterns: Vec<_> = self.patterns.into_iter().collect();
+        let total_elapsed_us = patterns
+            .iter()
+            .map(|(_, stats)| stats.total_elapsed_us)
+            .sum();
+        let compare = |(sql_a, a): &(String, PatternStats), (sql_b, b): &(String, PatternStats)| {
+            let by_time = match rank_by {
+                RankBy::Count => Ordering::Equal,
+                RankBy::TotalTime => b.ranked_total_us().total_cmp(&a.ranked_total_us()),
+            };
+            by_time
+                .then_with(|| b.call_count.cmp(&a.call_count))
+                .then_with(|| sql_a.cmp(sql_b))
+        };
+        if patterns.len() > self.top_n {
+            patterns.select_nth_unstable_by(self.top_n, compare);
+            patterns.truncate(self.top_n);
+        }
+        patterns.sort_unstable_by(compare);
+        RankedResults {
+            slow: build_slow_rows(self.slow_heap),
+            patterns,
+            total_elapsed_us,
+        }
     }
 }
 
@@ -190,34 +252,6 @@ fn build_slow_rows(heap: BinaryHeap<Reverse<SlowSqlEntry>>) -> Vec<RankedSlowSql
             },
         })
         .collect()
-}
-
-/// 从 `HashMap` 构建高频 SQL 行，排序并截断到 `top_n`。
-fn build_freq_rows(freq_map: HashMap<String, AggState>, top_n: usize) -> Vec<FrequentSqlRow<f32>> {
-    let mut rows: Vec<FrequentSqlRow<f32>> = freq_map
-        .into_iter()
-        .map(|(normalized_sql, state)| {
-            // f64 -> f32 精度在此为有意舍入（ms 级精度已足够），抑制 clippy 截断警告
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "call_count as f64 may lose precision for large counts; acceptable for stats use"
-            )]
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "avg in ms fits f32 range for typical SQL elapsed times"
-            )]
-            let avg_f32 = (state.total_elapsed / state.call_count as f64) as f32;
-            FrequentSqlRow {
-                normalized_sql,
-                call_count: state.call_count,
-                avg_elapsed_ms: avg_f32,
-                max_elapsed_ms: state.max_elapsed,
-            }
-        })
-        .collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.call_count));
-    rows.truncate(top_n);
-    rows
 }
 
 #[cfg(test)]

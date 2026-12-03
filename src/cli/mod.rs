@@ -129,11 +129,22 @@ fn dispatch() -> Result<CommandOutcome> {
             cli::validate::handle_validate(&cfg);
             Ok(CommandOutcome::Finished(0))
         }
-        Some(cli::opts::Commands::Stats { source, top }) => {
+        Some(cli::opts::Commands::Stats {
+            source,
+            top,
+            rank_by,
+        }) => {
             let (mut cfg, range) = runtime::load_source(source)?;
             cfg.validate_for_stats()?;
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
-            cli::stats::handle_stats_with_detail(&cfg, top, range.from, range.to, cli.verbose)?;
+            cli::stats::handle_stats_with_detail(
+                &cfg,
+                top,
+                range.from,
+                range.to,
+                cli.verbose,
+                rank_by,
+            )?;
             Ok(CommandOutcome::Finished(0))
         }
         None => {

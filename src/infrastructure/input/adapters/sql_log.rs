@@ -1,20 +1,42 @@
 //! Adapter for the traditional DM SQL log parser.
 
-use super::{InputParseError, RecordIterator};
+use super::{InputParseError, RecordIterator, StatsRecord};
 use crate::model::{LogRecord, SourceDuration};
 use dm_database_parser_sqllog::{
-    ExecutionTime, FileEncodingHint, LogParserBuilder, ParseError, Sqllog,
+    DurationValue, ExecutionTime, FileEncodingHint, LogParserBuilder, ParseError, Sqllog,
 };
 use std::path::Path;
 
-pub(super) fn open(path: &Path) -> Result<RecordIterator, InputParseError> {
+pub(super) fn open<T>(
+    path: &Path,
+    convert: impl Fn(Sqllog) -> T + Send + 'static,
+) -> Result<RecordIterator<T>, InputParseError> {
     let records = LogParserBuilder::new(path)
         .encoding_hint(FileEncodingHint::Auto)
         .build()?
         .iter()?;
-    Ok(Box::new(records.map(|result| {
-        result.map(LogRecord::from).map_err(InputParseError::from)
+    Ok(Box::new(records.map(move |result| {
+        result.map(&convert).map_err(InputParseError::from)
     })))
+}
+
+pub(super) fn with_duration(record: Sqllog) -> StatsRecord {
+    let elapsed_us = record.source_exectime.and_then(|duration| {
+        let (value, scale) = match duration {
+            ExecutionTime::Milliseconds(value) => (value, 1000.0),
+            ExecutionTime::Microseconds(value) => (value, 1.0),
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "f64 preserves integer microseconds up to 2^53"
+        )]
+        let micros = match value {
+            DurationValue::Integer(value) => value as f64,
+            DurationValue::Fractional(value) => value,
+        } * scale;
+        (record.exectime.is_finite() && micros.is_finite() && micros >= 0.0).then_some(micros)
+    });
+    (LogRecord::from(record), elapsed_us)
 }
 
 impl From<Sqllog> for LogRecord {
