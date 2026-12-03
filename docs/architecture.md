@@ -79,7 +79,7 @@ main → cli::run
 
 ## 执行路径
 
-CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐文件导出，直接写入配置的单个输出文件。普通文件可由一个解析线程预读，单个写入器按顺序消费。队列最多容纳两个批次，每批最多 512 条，记录容量累计到约 1 MiB 时也会发送。单条超长记录可以超过这一目标。特殊输入同步读取。在使用 glibc 的 Linux 上，直接将 SQL 日志导出为 CSV 且未启用过滤或参数替换时也采用同步读取。
+CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐文件导出，直接写入配置的单个输出文件。普通文件可由一个解析线程预读，单个写入器按顺序消费。队列最多容纳两个批次，每批最多 512 条，记录容量累计到约 1 MiB 时也会发送。单条超长记录可以超过这一目标。小于 32 KiB 的文件和特殊输入同步读取。在使用 glibc 的 Linux 上，直接将 SQL 日志导出为 CSV 且未启用过滤或参数替换时也采用同步读取。
 
 输入切块、输出按行拆分和 CSV 专用并发路径已移除。旧 `max_rows_per_file` 配置会报错，需删除该字段。
 
@@ -93,7 +93,7 @@ CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐�
 
 `ExporterConfig::active()` 统一选择活跃后端，供预检查、导出创建共用；`ExporterManager` 直接用枚举持有并调用后端；导出器通过 `initialize()`、记录写入方法和 `finalize()` 管理生命周期。后端实现位于 `infrastructure/output/parquet.rs`、`infrastructure/output/csv.rs`。
 
-解析过程逐条读取，不整文件加载。CSV 使用单个 1 MiB 写缓冲，Parquet 直接通过 Arrow StringBuilder 构建字符串列，并按行数与字节数限制 row group 缓冲。但事务 ID 集合、参数关联缓存和统计聚合仍随不同事务、statement 或 SQL 的数量增长，因此不能将所有配置下的总内存描述为绝对恒定。内存验证方法见 [导出内存检查](export-memory-check.md)。
+解析过程逐条读取，不整文件加载。CSV 使用单个 1 MiB 写缓冲，Parquet 直接构建 Arrow 字符串列和整数列，每批最多提交 1,024 行，写入器再按配置的行数上限和 64 MiB 字节阈值组成 row group。但事务 ID 集合、参数关联缓存和统计聚合仍随不同事务、statement 或 SQL 的数量增长，因此不能将所有配置下的总内存描述为绝对恒定。内存验证方法见 [导出内存检查](export-memory-check.md)。
 
 ## 错误与退出码
 

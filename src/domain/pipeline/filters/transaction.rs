@@ -49,10 +49,8 @@ fn build_indicator_filters(
         // record" transaction filter, including when used on the exclude side.
         filters.push(Predicate::RowCountAtLeast(min_r));
     }
-    if let Some(ids) = exec_ids {
-        for &id in ids {
-            filters.push(Predicate::ExecId(id));
-        }
+    if let Some(ids) = exec_ids.filter(|ids| !ids.is_empty()) {
+        filters.push(Predicate::ExecIds(ids.clone()));
     }
     filters
 }
