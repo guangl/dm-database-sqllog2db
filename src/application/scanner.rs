@@ -23,7 +23,8 @@ where
             Ok(it) => it,
             Err(e) => {
                 let remaining = log_files.len() - idx - 1;
-                log::warn!(
+                log::log!(
+                    e.log_level(),
                     "scanner: skipping {} ({} file(s) not yet scanned): {}",
                     file_path.display(),
                     remaining,
@@ -39,7 +40,8 @@ where
             match result {
                 Ok(record) => on_record(idx, &record),
                 Err(e) => {
-                    log::warn!(
+                    log::log!(
+                        e.log_level(),
                         "scanner: skipping malformed record in '{}': {e}",
                         file_path.display()
                     );

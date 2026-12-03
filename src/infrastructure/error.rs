@@ -39,7 +39,7 @@ pub enum Error {
     #[error("Export error: {0}")]
     Export(#[from] ExportError),
 
-    #[error("IO error: {0}")]
+    #[error("IO error: {}", super::io_diagnostic::describe(.0))]
     Io(#[from] io::Error),
 
     #[error("Interrupted by user")]
@@ -128,7 +128,7 @@ impl Error {
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error("Configuration file not found: {0}")]
+    #[error("Configuration file not found: {0} {advice}", advice = super::io_diagnostic::MISSING)]
     NotFound(PathBuf),
 
     #[error("Failed to parse configuration file {path}: {reason}")]
@@ -153,7 +153,10 @@ pub enum ConfigError {
 
 #[derive(Debug, Error)]
 pub enum FileError {
-    #[error("File already exists: {path} (set overwrite=true to replace)")]
+    #[error(
+        "File already exists: {path} (set overwrite=true to replace) {}",
+        super::io_diagnostic::EXISTS
+    )]
     AlreadyExists { path: PathBuf },
 
     #[error("Failed to write file {path}: {reason}")]
@@ -165,7 +168,7 @@ pub enum FileError {
 
 #[derive(Debug, Error)]
 pub enum ParserError {
-    #[error("Path not found: {}", path.display())]
+    #[error("Path not found: {} {}", path.display(), super::io_diagnostic::MISSING)]
     PathNotFound { path: PathBuf },
 
     #[error("Invalid path {}: {reason}{}", path.display(), line_number.map_or_else(String::new, |n| format!(" (line {n})")))]

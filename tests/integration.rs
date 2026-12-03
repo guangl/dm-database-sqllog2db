@@ -3093,3 +3093,41 @@ fn invalid_export_window_fails_before_writing_output() {
         assert!(!dir.path().join("invalid.csv").exists());
     }
 }
+
+#[test]
+fn io_failure_reports_the_same_diagnostic_to_stderr_and_log() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.log"), "").unwrap();
+    std::fs::write(dir.path().join("existing.parquet"), "keep").unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[sqllog]
+inputs = ["input.log"]
+[exporter.parquet]
+file = "existing.parquet"
+overwrite = false
+[logging]
+file = "application.log"
+level = "error"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+        .args(["run", "-q", "-c", "config.toml"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let log = std::fs::read_to_string(dir.path().join("application.log")).unwrap();
+    for message in [&stderr, &log] {
+        assert_eq!(message.matches("[SQLLOG-IO-003]").count(), 1, "{message}");
+        assert!(message.contains("open failed:") && message.contains("os error"));
+        assert!(message.contains("existing.parquet") && message.contains("目标已存在"));
+    }
+    assert_eq!(
+        std::fs::read(dir.path().join("existing.parquet")).unwrap(),
+        b"keep"
+    );
+}

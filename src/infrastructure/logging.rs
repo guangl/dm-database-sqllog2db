@@ -1,11 +1,12 @@
 use crate::config::{LOG_LEVELS, LoggingConfig};
 use crate::error::{Error, FileError, Result};
+use crate::infrastructure::io_diagnostic;
 use log::{LevelFilter, Metadata, Record};
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
 use std::fs::OpenOptions;
 use std::io::Write as IoWrite;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -61,10 +62,25 @@ fn format_utc_timestamp() -> String {
     buf
 }
 
+/// Errors raised before the CLI has installed a logger still need stderr.
+pub(crate) fn report_error(message: std::fmt::Arguments<'_>) {
+    if log::log_enabled!(log::Level::Error) {
+        log::error!("{message}");
+    } else {
+        eprintln!("{message}");
+    }
+}
+
+struct LogFile {
+    writer: std::fs::File,
+    reporting_failure: bool,
+}
+
 /// 自定义简单 Logger：写入文件，可选同时输出到 stdout。
 struct SimpleLogger {
     level: LevelFilter,
-    file: Mutex<std::fs::File>,
+    file: Mutex<LogFile>,
+    path: PathBuf,
     log_to_stdout: bool,
     stderr_level: LevelFilter,
 }
@@ -96,7 +112,20 @@ impl log::Log for SimpleLogger {
         if record.level() <= self.level
             && let Ok(mut f) = self.file.lock()
         {
-            let _ = f.write_all(msg.as_bytes());
+            match f.writer.write_all(msg.as_bytes()) {
+                Ok(()) => f.reporting_failure = false,
+                Err(error) if !f.reporting_failure => {
+                    // Reporting through the logger here would recurse into this same file.
+                    f.reporting_failure = true;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "Failed to write application log {}: {}",
+                        self.path.display(),
+                        io_diagnostic::describe(&error)
+                    );
+                }
+                Err(_) => {}
+            }
         }
     }
 
@@ -156,7 +185,7 @@ fn install_logger(
         std::fs::create_dir_all(parent_dir).map_err(|e| {
             Error::File(FileError::CreateDirectoryFailed {
                 path: parent_dir.to_path_buf(),
-                reason: e.to_string(),
+                reason: io_diagnostic::describe(&e),
             })
         })?;
     }
@@ -168,13 +197,17 @@ fn install_logger(
         .map_err(|e| {
             Error::File(FileError::CreateDirectoryFailed {
                 path: log_path.to_path_buf(),
-                reason: e.to_string(),
+                reason: io_diagnostic::describe(&e),
             })
         })?;
 
     let logger = SimpleLogger {
         level,
-        file: Mutex::new(file),
+        file: Mutex::new(LogFile {
+            writer: file,
+            reporting_failure: false,
+        }),
+        path: log_path.into(),
         log_to_stdout,
         stderr_level,
     };

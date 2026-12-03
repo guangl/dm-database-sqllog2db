@@ -492,3 +492,36 @@ fn test_error_stats_merge_propagates_filtered_and_records() {
         "merge 后 parse_error_records 应有 3 条"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn os_error_codes_select_actionable_diagnostics() {
+    use crate::infrastructure::io_diagnostic::describe;
+    for (errno, id) in [
+        (libc::ENOENT, "001"),
+        (libc::EACCES, "002"),
+        (libc::EPERM, "002"),
+        (libc::EEXIST, "003"),
+        (libc::ENOTDIR, "004"),
+        (libc::EISDIR, "004"),
+        (libc::ENAMETOOLONG, "004"),
+        (libc::ELOOP, "004"),
+        (libc::ENOSPC, "005"),
+        (libc::EDQUOT, "006"),
+        (libc::EROFS, "007"),
+        (libc::EFBIG, "008"),
+        (libc::EIO, "009"),
+        (libc::ENXIO, "009"),
+        (libc::EBUSY, "010"),
+        (libc::EMFILE, "011"),
+        (libc::ENFILE, "011"),
+        (libc::ESTALE, "012"),
+        (libc::ETIMEDOUT, "012"),
+        (libc::ECONNRESET, "012"),
+    ] {
+        let error = std::io::Error::from_raw_os_error(errno);
+        let message = describe(&error);
+        assert!(message.contains(&format!("[SQLLOG-IO-{id}]")), "{message}");
+        assert!(message.contains(&error.to_string()), "{message}");
+    }
+}

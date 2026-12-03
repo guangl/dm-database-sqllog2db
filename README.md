@@ -259,6 +259,7 @@ row_group_rows = 65536
 - [变更日志](./CHANGELOG.md)
 - [快速入门指南](./docs/quickstart.md)
 - [配置参考](./docs/config-reference.md)
+- [报错与排障手册](./docs/troubleshooting.md)
 - [贡献指南](./CONTRIBUTING.md)
 - [安全策略](./SECURITY.md)
 - [架构文档](./docs/architecture.md)

@@ -527,6 +527,7 @@ dependencies = [
  "glob",
  "indicatif",
  "itoa",
+ "libc",
  "log",
  "memchr",
  "parquet",

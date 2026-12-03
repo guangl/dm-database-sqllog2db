@@ -1,6 +1,7 @@
 //! Run 收尾输出：终端运行摘要与解析错误日志文件写出。
 
 use crate::error::ErrorStats;
+use crate::infrastructure::io_diagnostic;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -115,7 +116,10 @@ pub(super) fn write_error_log<'a>(
     match write_error_records(path, stats) {
         Ok(()) => Some(path),
         Err(e) => {
-            log::warn!("Failed to write error log {path}: {e}");
+            log::error!(
+                "Failed to write error log {path}: {}",
+                io_diagnostic::describe(&e)
+            );
             None
         }
     }
