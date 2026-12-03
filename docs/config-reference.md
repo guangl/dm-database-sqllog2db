@@ -258,7 +258,7 @@ sqllog2db 提供四个子命令：
 
 **`sqllog2db run`** 将日志导出到 `-o` 指定的 CSV 或 Parquet 文件。后缀决定导出格式，同格式的配置选项继续生效。`--from`、`--to` 与已有导出过滤条件同时生效。
 
-**`sqllog2db stats`** 在终端显示 `[ORA]` 记录的慢 SQL 和高频 SQL。`--top N` 指定每张榜单的条数，默认 20。`--from` 和 `--to` 分别覆盖配置中的 `[stats].from` 和 `[stats].to`。
+**`sqllog2db stats`** 从 `[ORA]` 记录归并 SQL 模式，默认显示调用次数和 P95 耗时两张排名表。命令行选项 `--rank-by p95` 只显示 P95 榜，`--rank-by total-time` 显示单次慢 SQL 和累计耗时榜。加 `-v` 可查看单次慢 SQL 的来源文件和会话 ID。`--top N` 指定每张榜单的条数，默认 20。`--from` 和 `--to` 分别覆盖配置中的 `[stats].from` 和 `[stats].to`。
 
 两个命令都接受一个或多个路径，也可以混用位置参数和 `-i`。这些输入合在一起替换 `[sqllog].inputs`。时间边界可以只给一端，精度为日期或秒，终点包含指定的整天或整秒。[快速入门示例](quickstart.md)
 

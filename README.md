@@ -20,12 +20,20 @@
 将 `./sqllogs` 换成你的日志目录或单个日志文件。
 
 ```bash
-# 从 [ORA] 记录中查看最慢的 10 条 SQL 和最高频的 10 种 SQL
+# 找出调用最频繁的 SQL 模式，以及 P95 执行耗时最高的 SQL 模式
 sqllog2db stats ./sqllogs --top 10
+
+# 在调用至少 20 次的 SQL 模式中，找出 P95 耗时最高的 10 种
+sqllog2db stats ./sqllogs --rank-by p95 --min-calls 20 --top 10
+
+# 找出累计执行耗时最高的 10 种 SQL 模式
+sqllog2db stats ./sqllogs --rank-by total-time --top 10
 
 # 导出 CSV。将文件名换成 result.parquet 即可导出 Parquet
 sqllog2db run ./sqllogs -o result.csv
 ```
+
+统计使用 `[ORA]` 记录。每种 SQL 模式都列出执行次数（`count`）和第 95 百分位耗时（`p95_ms`）。加 `-v` 可追到单次慢 SQL 的来源文件和会话。
 
 两个命令都支持直接传多个路径，以及用 `--from`、`--to` 指定时段。过滤条件和配置文件用法见[快速入门指南](./docs/quickstart.md)。[在线使用手册](https://guangl.github.io/dm-database-sqllog2db/)
 
@@ -113,7 +121,7 @@ graph LR
 
 - **`application/engine/mod.rs`**：主编排——加载配置、构建管道、预扫描事务过滤器、逐个文件流式处理记录。
 - **`cli/stats.rs`**：`stats` 子命令入口，委托给 `src/stats/` 完成聚合与终端展示。
-- **`stats/mod.rs`**：`run_stats` 流式扫描 → `StatsAccumulator` → 在终端打印慢 SQL 与高频 SQL。
+- **`stats/mod.rs`**：`run_stats` 流式扫描 → `StatsAccumulator` → 在终端列出 SQL 模式的调用次数和 P95 耗时排行。
 - **`infrastructure/output/mod.rs`**：`Exporter` trait 和 `ExporterManager` 工厂。每次运行只有一个导出器处于活动状态。
 - **`domain/model.rs`**：与解析器无关的 `LogRecord` 领域模型，作为处理链唯一的记录类型。
 - **`infrastructure/input/mod.rs`**：识别输入格式、编排有界预取，并把记录交给 feature-gated 适配器。

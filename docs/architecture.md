@@ -51,7 +51,7 @@ src/
 | 单条记录如何处理 | `src/application/engine/record.rs` | 过滤、参数缓存维护、参数回填、导出和错误计数 |
 | 参数如何替换 | `src/domain/pipeline/normalizer.rs` | PARAMS 解析、占位符替换、session/statement 关联 |
 | 输出如何写入 | `src/infrastructure/output/` | 导出器选择、字段投影、后端生命周期与写入 |
-| 如何统计 SQL | `src/stats/runner.rs` | 流式扫描、慢 SQL/高频 SQL 聚合与展示 |
+| 如何统计 SQL | `src/stats/runner.rs` | 按 SQL 模式统计调用次数、P95 和累计耗时 |
 | 错误如何表达 | `src/infrastructure/error.rs` | 结构化错误、严重程度、建议和有界错误统计 |
 
 ## 数据流与职责边界
@@ -72,7 +72,7 @@ main → cli::run
 - `main.rs` 只调用 CLI 并应用退出码。命令分派和终端错误格式放在 `cli/`，业务模块无需依赖 CLI。
 - CLI 的 `run` 将预检得到的文件列表直接交给导出引擎，因此目录或 glob 只需展开一次。库入口 `engine::run` 和 `stats` 通过 `input::configured_files` 使用相同的排序、去重和诊断日志排除规则。
 - `infrastructure/input/mod.rs` 根据首个非空白字节选择解析器。`input/adapters/` 将解析器事件转换为统一记录，`input/prefetch.rs` 管理批次队列及后台线程的退出，`input/error.rs` 提供输入诊断。
-- `domain/model.rs` 定义解析器无关的 `LogRecord`。过滤、归一化、统计和导出只依赖这个模型，因此新增日志格式不会把外部解析器类型传播到核心模块。
+- `domain/model.rs` 定义解析器无关的 `LogRecord`。过滤、归一化和导出使用这个模型。统计扫描还从输入适配器接收可选的原始执行耗时（统一为微秒），用于计算 P95 和累计耗时。
 - 解析器通过 Cargo feature 控制：`sqllog`、`driver-jdbc`、`driver-dm-provider` 和聚合 feature `all-parsers`。新增格式时增加一个 feature、在 `infrastructure/input/adapters/` 增加适配器，并在 `infrastructure/input/mod.rs` 增加格式选择分支即可。
 - `config/` 聚合配置并负责校验，过滤、归一化、字段投影与统计选项由对应功能模块定义。
 - `infrastructure/error.rs` 集中定义结构化错误、严重程度和有界错误统计。

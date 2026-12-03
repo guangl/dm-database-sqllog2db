@@ -18,7 +18,7 @@
 cargo install --locked --git https://github.com/guangl/dm-database-sqllog2db --branch main dm-database-sqllog2db
 ```
 
-将 `./sqllogs` 换成日志目录，或直接列出多个文件。以下命令查看指定日期的慢 SQL 和高频 SQL，再把同一天的日志导出为 CSV。
+将 `./sqllogs` 换成日志目录，或直接列出多个文件。以下命令查看指定日期调用次数最多和 P95 执行耗时最高的 SQL 模式，再把同一天的日志导出为 CSV。
 
 ```bash
 sqllog2db stats ./sqllogs --from 2026-12-01 --to 2026-12-01 --top 10

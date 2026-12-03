@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `stats --rank-by total-time` 按 SQL 模式的累计执行耗时排名，并显示每种模式占时段内全部有效 `[ORA]` 执行耗时的百分比。
+- `stats` 默认显示调用次数和 P95 执行耗时两张 SQL 模式榜。每种模式列出 `count` 和 `p95_ms`，可用 `--rank-by p95 --min-calls 20` 查看调用至少 20 次的模式中 P95 最高的 SQL。加 `-v` 可以查看单次慢 SQL 的原文、来源文件和会话 ID。
+
 ## [4.0.0] - 2026-12-02
 
 ### Added

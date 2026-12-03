@@ -1,3 +1,4 @@
+use crate::stats::config::RankBy;
 use clap::{Parser, Subcommand};
 
 /// SQL log exporter tool for DM database
@@ -13,7 +14,7 @@ EXAMPLES:
     Export logs directly to CSV:
         sqllog2db run ./sqllogs -o result.csv
 
-    Show slow and frequent SQL:
+    Show frequent SQL patterns and those with high P95 latency:
         sqllog2db stats ./sqllogs --top 10
 
     Generate a default configuration file:
@@ -29,7 +30,7 @@ pub struct Cli {
         long = "verbose",
         global = true,
         conflicts_with = "quiet",
-        help = "Show scan details on stderr. Stats also reports full slow SQL, source file and session ID."
+        help = "Show scan details on stderr. Stats prints full SQL patterns, plus the full SQL, source file and session ID for slow executions."
     )]
     pub verbose: bool,
 
@@ -118,11 +119,17 @@ EXAMPLES:
     },
     /// Run statistical analysis on SQL log files
     #[command(
-        long_about = "Analyse DM database SQL log files and report slow SQL and high-frequency SQL patterns from [ORA] records.",
+        long_about = "Analyse [ORA] records and show the most frequent SQL patterns and those with the highest P95 execution time. Use -v to inspect individual slow executions.",
         after_help = "\
 EXAMPLES:
     Run statistics with default top-20:
         sqllog2db stats ./sqllogs
+
+    Find the highest P95 among patterns called at least 20 times:
+        sqllog2db stats ./sqllogs --rank-by p95 --min-calls 20 --top 10
+
+    Find SQL patterns with the highest total execution time:
+        sqllog2db stats ./sqllogs --rank-by total-time --top 10
 
     Limit output to top 5 per table:
         sqllog2db stats -c config.toml --top 5
@@ -140,6 +147,12 @@ EXAMPLES:
             help = "Number of top records per table. Must be >= 1 (default: 20)."
         )]
         top: Option<u32>,
+        /// Choose which SQL pattern rankings to display.
+        #[arg(long, value_enum, default_value_t = RankBy::Count)]
+        rank_by: RankBy,
+        /// Minimum calls per SQL pattern in the selected time range, including calls without a valid duration.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..), default_value_t = 1)]
+        min_calls: u64,
     },
 }
 

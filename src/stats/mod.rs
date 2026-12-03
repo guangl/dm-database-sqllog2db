@@ -3,6 +3,7 @@
 pub mod aggregate;
 pub mod config;
 pub mod normalize;
+mod percentile;
 mod runner;
 
 #[cfg(all(test, feature = "sqllog"))]
