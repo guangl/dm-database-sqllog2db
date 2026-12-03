@@ -1,7 +1,7 @@
 //! Adapter for the feature-selected DM driver log formats.
 
 use super::{InputParseError, RecordIterator};
-use crate::model::{LogRecord, SourceDuration};
+use crate::model::{LogRecord, SourceDuration, rounded_duration};
 #[cfg(feature = "driver-jdbc")]
 use dm_database_driver_log::JdbcEvent;
 use dm_database_driver_log::{LogEvent, LogParserBuilder, ParseError};
@@ -14,12 +14,12 @@ pub(super) fn open(path: &Path) -> Result<RecordIterator, InputParseError> {
         .iter()?;
     Ok(Box::new(records.map(|result| {
         result
-            .map(|event| driver_event_to_model(&event))
+            .map(driver_event_to_model)
             .map_err(InputParseError::from)
     })))
 }
 
-fn driver_event_to_model(event: &LogEvent) -> LogRecord {
+fn driver_event_to_model(event: LogEvent) -> LogRecord {
     match event {
         #[cfg(feature = "driver-jdbc")]
         LogEvent::Jdbc(jdbc) => jdbc_to_model(jdbc),
@@ -29,63 +29,62 @@ fn driver_event_to_model(event: &LogEvent) -> LogRecord {
 }
 
 #[cfg(feature = "driver-jdbc")]
-fn jdbc_to_model(event: &JdbcEvent) -> LogRecord {
+fn jdbc_to_model(event: JdbcEvent) -> LogRecord {
     let session_id = event
         .session_id_hex
-        .clone()
         .or_else(|| event.conn_id.map(|id| id.to_string()))
         .unwrap_or_default();
     let exec_id = event.exec_id.unwrap_or_default();
 
     LogRecord {
-        ts: event.event_time_text.clone(),
+        ts: event.event_time_text,
         tag: Some(event.category.to_owned()),
         ep: 0,
         sess_id: session_id,
         thrd_id: event.tid.map_or_else(String::new, |id| id.to_string()),
         username: String::new(),
         trxid: exec_id.to_string(),
-        statement: event.method.clone(),
+        statement: event.method,
         appname: "dm-jdbc".to_owned(),
         client_ip: String::new(),
-        sql: event.raw.clone(),
+        sql: event.raw,
         exectime: f64_to_f32_ms(event.used_time_ms),
         source_duration: event
             .used_time_ms
             .filter(|ms| ms.is_finite())
-            .map(|ms| SourceDuration::Milliseconds(crate::exporter::rounded_duration(ms))),
+            .map(|ms| SourceDuration::Milliseconds(rounded_duration(ms))),
         rowcount: 0,
         exec_id,
     }
 }
 
 #[cfg(feature = "driver-dm-provider")]
-fn provider_to_model(event: &dm_database_driver_log::DmProviderEvent) -> LogRecord {
+fn provider_to_model(event: dm_database_driver_log::DmProviderEvent) -> LogRecord {
     let session_id = event
         .session_id
         .map(|id| id.to_string())
-        .or_else(|| event.object_id.clone())
+        .or(event.object_id)
         .or_else(|| event.conn_id.map(|id| id.to_string()))
         .unwrap_or_default();
     let exec_id = event.exec_id.unwrap_or_default();
 
     LogRecord {
-        ts: event.event_time_text.clone(),
+        ts: event.event_time_text,
         tag: Some(event.category.to_owned()),
         ep: 0,
         sess_id: session_id,
         thrd_id: event.tid.map_or_else(String::new, |id| id.to_string()),
         username: String::new(),
         trxid: exec_id.to_string(),
-        statement: event.method.clone(),
+        statement: event.method,
         appname: "dm-provider".to_owned(),
         client_ip: String::new(),
-        sql: event.sql.clone().unwrap_or_else(|| event.raw.clone()),
+        sql: event.sql.unwrap_or(event.raw),
         exectime: f64_to_f32_ms(event.used_time_ms),
         source_duration: event
             .used_time_ms
             .filter(|ms| ms.is_finite())
-            .map(|ms| SourceDuration::Milliseconds(crate::exporter::rounded_duration(ms))),
+            .map(|ms| SourceDuration::Milliseconds(rounded_duration(ms))),
         rowcount: 0,
         exec_id,
     }

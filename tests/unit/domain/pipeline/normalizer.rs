@@ -161,21 +161,18 @@ fn test_count_placeholders_none() {
 
 #[test]
 fn test_count_placeholders_unclosed_string() {
-    // Unclosed string literal — covers the `None` branch in the inner loop
     let (count, _) = count_placeholders("SELECT 'unclosed");
     assert_eq!(count, 0);
 }
 
 #[test]
 fn test_count_placeholders_escaped_quote() {
-    // SQL with '' (escaped quote inside string) — covers the '' escape branch
     let (count, _) = count_placeholders("WHERE name = 'O''Brien' AND id = ?");
     assert_eq!(count, 1);
 }
 
 #[test]
 fn test_count_placeholders_colon_not_followed_by_digit() {
-    // ':' not followed by digits → i += 1 branch (line 168)
     let (count, colon_style) = count_placeholders("SELECT a::text");
     assert_eq!(count, 0);
     assert!(!colon_style);
@@ -183,7 +180,6 @@ fn test_count_placeholders_colon_not_followed_by_digit() {
 
 #[test]
 fn test_apply_params_empty_params_returns_sql_unchanged() {
-    // Empty params list → early return with sql copy (lines 197-198)
     let result = apply_params("SELECT * FROM t", &[], false);
     assert_eq!(result, "SELECT * FROM t");
 }
@@ -198,7 +194,6 @@ fn test_apply_params_with_string_literal_verbatim_copy() {
 
 #[test]
 fn test_apply_params_escaped_quote_in_literal() {
-    // '' escape inside a string literal — covers lines 242-243
     let params = vec![bare("1")];
     let result = apply_params("WHERE name = 'O''Brien' AND id = ?", &params, false);
     assert_eq!(result, "WHERE name = 'O''Brien' AND id = 1");
@@ -206,7 +201,6 @@ fn test_apply_params_escaped_quote_in_literal() {
 
 #[test]
 fn test_apply_params_unclosed_string_literal() {
-    // Unclosed string literal in SQL — covers lines 235-237 in apply_params_into
     let params = vec![bare("1")];
     let result = apply_params("SELECT 'unclosed", &params, false);
     // Unclosed string: no ? found outside literal, result == original sql
@@ -215,38 +209,46 @@ fn test_apply_params_unclosed_string_literal() {
 
 #[test]
 fn test_compute_normalized_nested_lookup_missing_statement() {
-    // sess_id 存在但 statement 不存在时应返回 None（不 panic）
-    let mut buffer: ParamBuffer = ParamBuffer::new();
-    // 先插入 sess_id="s1", statement="stmt_a"
-    buffer
-        .entry("s1".to_string())
-        .or_default()
-        .insert("stmt_a".to_string(), Arc::new(vec![]));
-
-    // 查询 sess_id="s1", statement="stmt_b"（不存在）
-    let inner = buffer.get("s1");
-    assert!(inner.is_some(), "outer key 应存在");
-    let result = inner.unwrap().get("stmt_b");
-    assert!(result.is_none(), "inner key 不存在时应返回 None");
+    let mut buffer = ParamBuffer::new();
+    let mut record = LogRecord {
+        sess_id: "s1".to_owned(),
+        statement: "a".to_owned(),
+        ..LogRecord::default()
+    };
+    let mut scratch = Vec::new();
+    let tags = vec!["SEL".to_owned()];
+    cache_params(
+        &record,
+        "PARAMS(SEQNO, TYPE, DATA)={(0, DEC, 42)}",
+        &mut buffer,
+    );
+    record.tag = Some("SEL".to_owned());
+    record.statement = "b".to_owned();
+    assert!(
+        compute_normalized(&record, "SELECT ?", &mut buffer, &tags, None, &mut scratch).is_none()
+    );
+    record.statement = "a".to_owned();
+    assert_eq!(
+        compute_normalized(&record, "SELECT ?", &mut buffer, &tags, None, &mut scratch),
+        Some("SELECT 42")
+    );
 }
 
-/// Replace parameter placeholders in `sql` with values from `params`.
-///
-/// Supports two placeholder styles:
-/// - `?`  — replaced sequentially: first `?` → `params[0]`, second → `params[1]`, …
-/// - `:N` — replaced by ordinal:   `:1` → `params[0]`, `:2` → `params[1]`, …
-///
-/// String params are already single-quoted (e.g. `'hello'`); numeric and NULL params
-/// are written bare or as `NULL`. Placeholders inside single-quoted SQL string literals
-/// are never replaced.
-///
-/// **Callers must verify that `params.len()` equals `count_placeholders(sql).0`
-/// before calling this function.**  If counts differ the result is unspecified.
-///
-/// # Panics
-///
-/// Will not panic in practice: the output is valid UTF-8 (original SQL bytes plus
-/// ASCII param literals). The `expect` is an internal consistency assertion.
+#[test]
+fn mixed_placeholders_and_invalid_ordinals_preserve_other_sql() {
+    let sql = "SELECT ?, :0, :001, ':2''?', :1, :999999999999999999999999999999, '未结束?";
+    let params = [bare("42")];
+    assert_eq!(count_placeholders(sql), (usize::MAX, true));
+    assert_eq!(
+        apply_params(sql, &params, true),
+        "SELECT ?, :0, 42, ':2''?', 42, :999999999999999999999999999999, '未结束?"
+    );
+    assert_eq!(
+        apply_params(sql, &params, false),
+        "SELECT 42, :0, :001, ':2''?', :1, :999999999999999999999999999999, '未结束?"
+    );
+}
+
 fn apply_params(sql: &str, params: &[ParamValue], colon_style: bool) -> String {
     let mut buf = Vec::new();
     apply_params_into(sql, params, colon_style, &mut buf);

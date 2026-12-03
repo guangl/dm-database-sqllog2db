@@ -148,3 +148,20 @@ fn test_process_with_meta_default_delegates_to_process() {
     p2.add(Box::new(AlwaysFail));
     assert!(!p2.run_with_meta(&record));
 }
+
+#[test]
+fn unvalidated_projection_preserves_public_lookup_behavior() {
+    let cfg = OutputConfig {
+        fields: Some(
+            ["exec_time_us", "unknown", "sql", "exec_time_us"]
+                .map(str::to_owned)
+                .to_vec(),
+        ),
+    };
+    assert_eq!(cfg.ordered_field_indices(), [15, 10, 15]);
+    assert_eq!(cfg.field_mask(), FieldMask::ALL);
+    assert_eq!(
+        FieldMask::from_names(cfg.fields.as_ref().unwrap()),
+        Err("unknown field: 'unknown'".to_owned()),
+    );
+}

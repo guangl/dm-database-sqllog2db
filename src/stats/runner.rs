@@ -24,7 +24,7 @@ pub(crate) fn run_stats_with_detail(
 ) -> Result<()> {
     debug_assert!(top_n >= 1, "top_n must be >= 1");
     validate_stats_time_range(&cfg.stats)?;
-    let log_files = crate::input::InputResolver::configured_files(cfg)?;
+    let log_files = crate::input::configured_files(cfg)?;
     if log_files.is_empty() {
         return Err(Error::Parser(ParserError::NoFilesFound {
             inputs: cfg.sqllog.inputs.clone(),

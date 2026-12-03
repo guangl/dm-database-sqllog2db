@@ -6,7 +6,7 @@ use std::collections::{BinaryHeap, HashMap};
 use super::config::RankBy;
 use super::percentile::P95;
 use crate::domain::time_range::TimeRange;
-use crate::model::LogRecord;
+use crate::model::{LogRecord, rounded_duration};
 
 /// 慢 SQL 输出行（终端展示）
 #[derive(Debug, Clone)]
@@ -265,7 +265,6 @@ impl StatsAccumulator {
     #[must_use]
     pub fn into_results(self) -> (Vec<SlowSqlRow>, Vec<FrequentSqlRow>) {
         // Keep the integer-millisecond representation of the original library API.
-        use crate::exporter::f32_ms_to_i64;
         let results = self.finish();
         #[expect(
             clippy::cast_possible_truncation,
@@ -277,8 +276,8 @@ impl StatsAccumulator {
             .map(|row| FrequentSqlRow {
                 normalized_sql: row.sql.clone(),
                 call_count: row.stats.call_count,
-                avg_elapsed_ms: f32_ms_to_i64(row.stats.avg_elapsed_ms() as f32),
-                max_elapsed_ms: f32_ms_to_i64((row.stats.max_elapsed_us / 1000.0) as f32),
+                avg_elapsed_ms: rounded_duration(row.stats.avg_elapsed_ms() as f32),
+                max_elapsed_ms: rounded_duration((row.stats.max_elapsed_us / 1000.0) as f32),
             })
             .collect();
         let slow = results
@@ -286,7 +285,7 @@ impl StatsAccumulator {
             .into_iter()
             .map(|entry| SlowSqlRow {
                 sql_text: entry.row.sql_text,
-                elapsed_ms: f32_ms_to_i64(entry.row.elapsed_ms),
+                elapsed_ms: rounded_duration(entry.row.elapsed_ms),
                 timestamp: entry.row.timestamp,
             })
             .collect();

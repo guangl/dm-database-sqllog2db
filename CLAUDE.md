@@ -31,35 +31,25 @@ cargo run -- run -c config.toml
 ### Data Flow
 
 ```
-Input .log files (sqllogs/)
-    ↓ SqllogParser        — discovers files (src/parser.rs)
-    ↓ dm-database-parser-sqllog  — parses each line into Sqllog records
-    ↓ Pipeline            — optional filters and normalization (src/pipeline/)
-    ↓ ExporterManager     — routes to active exporter (src/exporter/)
-    ↓ Output (Parquet / CSV)
+Input paths → resolver → parser adapter → LogRecord
+    → RecordWriter (filters and parameter binding) → CSV / Parquet
 ```
 
 ### Key Modules
 
 **Layering:** `cli/` is the thin command layer (arg parsing in `opts.rs`, per-command handlers). `cli/mod.rs` dispatches commands, `cli/runtime.rs` applies config overrides, initializes logging and formats errors. Both standalone and hosted invocations use the same binary and default to `./config.toml`. Command-level orchestration lives in top-level domain modules — mirror this split when adding a command (see `stats/` + `cli/stats.rs`).
 
-- **`engine/mod.rs`** — run-command orchestration: resolves inputs, pre-scans transaction filters, builds context, executes the selected plan, and reports results (`engine::run`, called from `cli/mod.rs`)
-- **`engine/context.rs`** — shared run configuration and driver result types
-- **`engine/prepare.rs`** — input resolution + two-phase pre-scan (collects transaction IDs for filter pre-population) + memory-budget job capping
-- **`engine/record.rs`** — record-level filter → normalize → export loop shared by all driver paths
-- **`exporter/mod.rs`** — `Exporter` trait + `ExporterManager` factory; only one exporter is active per run (priority: Parquet > CSV)
-- **`exporter/csv.rs`** — CSV field serialization; `has_metrics` condition includes `rowcount != 0` to avoid silent data loss
-- **`pipeline/mod.rs`** — `LogProcessor` trait + `Pipeline`; `pipeline.is_empty()` enables a zero-overhead fast path when no filters are configured
-- **`pipeline/filters/processor.rs`** — `build_pipeline` + `FilterProcessor`; two-pass design: pre-scan finds matching transaction IDs, main pass applies all filters
-- **`config/mod.rs`** — all config structs with serde deserialization and validation; `config/template.rs` holds the `init` default-config TOML assets
+- `infrastructure/input/resolver.rs` expands, sorts and deduplicates paths. The CLI passes its preflight file list to the export engine.
+- `application/engine/prepare.rs` collects transaction IDs for two-pass filtering. `sequential.rs` manages the writer lifecycle and file order, `record.rs` handles filtering, parameter binding and export, `progress.rs` tracks file progress, and `report.rs` presents the summary and error details.
+- `domain/pipeline/normalizer.rs` correlates bindings by session and statement. Its private modules parse bound values and substitute placeholders.
+- `domain/pipeline/output.rs` defines the available fields. `infrastructure/output/fields.rs` supplies projection order and record values to the CSV and Parquet encoders.
+- `config/mod.rs` defines the root configuration. The default TOML assets used by `init` live in `config/template.rs`.
 
 ### Performance Design
 
-- Single-threaded streaming — constant memory regardless of file size
-- 1 MiB `BufWriter` + `itoa` crate for zero-allocation CSV formatting
-- `pipeline.is_empty()` check in the hot loop avoids filter overhead when disabled
-- Binary: LTO (`fat`) + strip + `panic=abort` + `opt-level=3`
-- Benchmark: ~5.2M records/sec (synthetic CSV, criterion); ~1.55M records/sec on a real 1.1GB file
+- One ordered writer per export. Read-ahead for regular files uses a bounded batch queue in `infrastructure/input/prefetch.rs`.
+- CSV uses a 1 MiB write buffer and reusable row storage. Parquet buffers Arrow columns within row-group limits.
+- Parameter bindings, transaction filters and SQL statistics can grow with the number of distinct entries.
 
 ### Error Handling
 
@@ -68,5 +58,3 @@ Parse errors are not fatal — they are written to the configured error log file
 ### Test organization
 
 All test implementations and test-only helpers live under root `tests/`: Rust unit tests in `tests/unit/` mirror source modules, Cargo integration tests are root-level `.rs` files, and Python tests live in `tests/python/`. Production modules reference unit tests with `#[cfg(test)]` plus `#[path]`; keep private APIs private.
-
-- CSV and Parquet share `engine/sequential.rs`: a common bounded parse-ahead queue, one ordered streaming writer, one output file, progress unless quiet. No file splitting or exporter-specific concurrency.

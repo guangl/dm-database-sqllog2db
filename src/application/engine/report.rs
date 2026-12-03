@@ -11,7 +11,6 @@ pub(super) struct RunSummary<'a> {
     pub(super) error_file: Option<&'a str>,
     pub(super) elapsed: f64,
     pub(super) processed_files: &'a [(PathBuf, usize)],
-    pub(super) total_records: usize,
 }
 
 /// 输出运行摘要（文件数、记录数、耗时、错误统计）。`quiet` 为 true 时不输出任何内容。
@@ -26,8 +25,8 @@ pub(super) fn print_run_summary(
         error_file,
         elapsed,
         processed_files,
-        total_records,
     } = *summary;
+    let total_records = run_stats.records_exported;
     if !quiet {
         if verbose && !processed_files.is_empty() {
             for (path, count) in processed_files {

@@ -104,6 +104,7 @@ fn dispatch() -> Result<CommandOutcome> {
             info!("Application started");
             info!("Configuration validation passed");
 
+            let started = std::time::Instant::now();
             let pf = preflight::check(&cfg);
             if pf.print_and_check() {
                 return Ok(CommandOutcome::Finished(EXIT_FATAL));
@@ -116,8 +117,15 @@ fn dispatch() -> Result<CommandOutcome> {
             })
             .ok();
 
-            let stats =
-                engine::run_with_time_range(&cfg, cli.quiet, cli.verbose, &interrupted, range)?;
+            let stats = engine::run_with_files(
+                &cfg,
+                cli.quiet,
+                cli.verbose,
+                &interrupted,
+                range,
+                pf.files,
+                started,
+            )?;
             Ok(CommandOutcome::Exported(stats))
         }
         Some(cli::opts::Commands::Validate { config }) => {
