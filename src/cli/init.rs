@@ -1,5 +1,6 @@
 //! Configuration creation: file handling, interactive questions and rendering.
 use crate::error::{ConfigError, Error, FileError, Result};
+use crate::infrastructure::io_diagnostic;
 use log::{error, info, warn};
 use std::fs;
 use std::path::Path;
@@ -39,14 +40,14 @@ fn write_config_file(path: &Path, content: &str, force: bool) -> Result<()> {
         fs::create_dir_all(parent).map_err(|e| {
             Error::File(FileError::CreateDirectoryFailed {
                 path: parent.to_path_buf(),
-                reason: e.to_string(),
+                reason: io_diagnostic::describe(&e),
             })
         })?;
     }
     fs::write(path, content).map_err(|e| {
         Error::File(FileError::WriteFailed {
             path: path.to_path_buf(),
-            reason: e.to_string(),
+            reason: io_diagnostic::describe(&e),
         })
     })?;
     if file_existed {

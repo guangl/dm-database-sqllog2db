@@ -122,14 +122,12 @@ pub(super) fn normalize_and_export(
         }
         Err(ref e) if e.is_fatal() => {
             state.file_stats.set_fatal(e.to_string());
-            eprintln!("[{}] {file_path}: {e}", e.severity());
-            log::warn!("{file_path} | fatal export error: {export_result:?}");
+            crate::logging::report_error(format_args!("[{}] {file_path}: {e}", e.severity()));
             ExportAction::BreakFatal
         }
         Err(ref e) => {
             state.file_stats.add_export_error();
-            eprintln!("[{}] {file_path}: {e}", e.severity());
-            log::warn!("{file_path} | export error: {export_result:?}");
+            crate::logging::report_error(format_args!("[{}] {file_path}: {e}", e.severity()));
             ExportAction::Continue
         }
     }
@@ -228,7 +226,7 @@ pub(super) fn process_log_file(
     let records = match export_records(std::path::Path::new(args.file_path), plain_csv) {
         Ok(it) => it,
         Err(e) => {
-            log::warn!("parse failed for '{}': {e}", args.file_path);
+            log::log!(e.log_level(), "parse failed for '{}': {e}", args.file_path);
             let mut file_stats = ErrorStats::default();
             args.record_parse_error(&mut file_stats, &e);
             return (0, file_stats);
@@ -247,7 +245,11 @@ pub(super) fn process_log_file(
         let record = match result {
             Ok(r) => r,
             Err(e) => {
-                log::warn!("skipping malformed record in '{}': {e}", args.file_path);
+                log::log!(
+                    e.log_level(),
+                    "skipping malformed record in '{}': {e}",
+                    args.file_path
+                );
                 args.record_parse_error(&mut state.file_stats, &e);
                 continue;
             }

@@ -2,6 +2,7 @@
 // 其 `#[cfg(test)]` 单元测试直接引用当前模块中的 items，编译不受影响。
 
 use crate::config::Config;
+use crate::infrastructure::io_diagnostic;
 use crate::input::InputResolver;
 use std::path::Path;
 
@@ -18,19 +19,6 @@ pub fn check(cfg: &Config) -> PreflightResult {
 }
 
 fn check_log_path(path_str: &str, result: &mut PreflightResult) {
-    let has_glob = path_str.contains('*') || path_str.contains('?') || path_str.contains('[');
-
-    // For non-glob paths, check existence before trying to scan
-    if !has_glob {
-        let path = Path::new(path_str);
-        if !path.exists() {
-            result.errors.push(format!(
-                "日志路径不存在: {path_str}  (检查 [sqllog].inputs 或 --input 标志)"
-            ));
-            return;
-        }
-    }
-
     match InputResolver::new(vec![path_str.to_string()]).log_files() {
         Ok(files) if files.is_empty() => {
             result
@@ -38,6 +26,12 @@ fn check_log_path(path_str: &str, result: &mut PreflightResult) {
                 .push(format!("路径 {path_str} 中未找到 .log 文件"));
         }
         Ok(_) => {}
+        Err(crate::error::Error::Parser(crate::error::ParserError::PathNotFound { .. })) => {
+            result.errors.push(format!(
+                "日志路径不存在: {path_str}  (检查 [sqllog].inputs 或 --input 标志) {}",
+                io_diagnostic::MISSING
+            ));
+        }
         Err(e) => {
             result.errors.push(format!("扫描日志路径失败: {e}"));
         }
@@ -57,10 +51,12 @@ fn check_path_writable(file_path: &str, result: &mut PreflightResult) {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && !parent.exists()
     {
-        if std::fs::create_dir_all(parent).is_err() {
-            result
-                .errors
-                .push(format!("无法创建输出目录: {}", parent.display()));
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            result.errors.push(format!(
+                "无法创建输出目录: {}: {}",
+                parent.display(),
+                io_diagnostic::describe(&error)
+            ));
         }
         return;
     }
@@ -69,7 +65,10 @@ fn check_path_writable(file_path: &str, result: &mut PreflightResult) {
     if let Err(err) = std::fs::OpenOptions::new().write(true).open(path)
         && err.kind() != std::io::ErrorKind::NotFound
     {
-        result.errors.push(format!("输出文件不可写: {file_path}"));
+        result.errors.push(format!(
+            "输出文件不可写: {file_path}: {}",
+            io_diagnostic::describe(&err)
+        ));
     }
 }
 
@@ -92,7 +91,7 @@ impl PreflightResult {
             eprintln!("Warning: {warn}");
         }
         for err in &self.errors {
-            eprintln!("Error: {err}");
+            crate::logging::report_error(format_args!("Error: {err}"));
         }
         self.has_errors()
     }

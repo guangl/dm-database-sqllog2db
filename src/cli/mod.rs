@@ -47,7 +47,7 @@ pub fn run() -> i32 {
             if matches!(e, Error::Interrupted) {
                 return EXIT_INTERRUPTED;
             }
-            eprintln!("{}", format_error_output(&e));
+            crate::logging::report_error(format_args!("{}", format_error_output(&e)));
             return EXIT_FATAL;
         }
     }

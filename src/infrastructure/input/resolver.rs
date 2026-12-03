@@ -1,7 +1,8 @@
+use crate::error::{Error, ParserError, Result};
 /// 输入文件发现模块。
 ///
 /// 解析器适配器由 `streaming` 模块负责；这里仅展开文件、目录和 glob 输入。
-use crate::error::{Error, ParserError, Result};
+use crate::infrastructure::io_diagnostic;
 use log::{debug, info, warn};
 use std::path::{Path, PathBuf};
 
@@ -61,19 +62,25 @@ impl InputResolver {
 
         let path = Path::new(input);
 
-        if !path.exists() {
-            return Err(Error::Parser(ParserError::PathNotFound {
-                path: PathBuf::from(input),
-            }));
-        }
+        let metadata = std::fs::metadata(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ParserError::PathNotFound { path: path.into() }
+            } else {
+                ParserError::InvalidPath {
+                    path: path.into(),
+                    reason: io_diagnostic::describe(&error),
+                    line_number: None,
+                }
+            }
+        })?;
 
         let mut log_files = Vec::new();
 
-        if path.is_file() {
+        if metadata.is_file() {
             // 单个文件
             info!("Parsing single log file: {}", path.display());
             log_files.push(path.to_path_buf());
-        } else if path.is_dir() {
+        } else if metadata.is_dir() {
             // 目录：扫描所有 .log 文件
             info!("Scanning log directory: {}", path.display());
 
@@ -102,7 +109,7 @@ impl InputResolver {
         while let Some(dir) = dirs.pop() {
             let read_error = |error: std::io::Error| ParserError::ReadDirFailed {
                 path: dir.clone(),
-                reason: error.to_string(),
+                reason: io_diagnostic::describe(&error),
             };
             for entry in std::fs::read_dir(&dir).map_err(read_error)? {
                 let entry = entry.map_err(read_error)?;
@@ -138,7 +145,13 @@ impl InputResolver {
                     line_number: None,
                 })
             })?
-            .filter_map(std::result::Result::ok)
+            .filter_map(|entry| match entry {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    log::error!("Skipping glob entry {}: {}", error.path().display(), io_diagnostic::describe(error.error()));
+                    None
+                }
+            })
             .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "log"))
             .collect();
 

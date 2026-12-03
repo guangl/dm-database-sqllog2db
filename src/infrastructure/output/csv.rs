@@ -5,6 +5,7 @@ use super::ensure_parent_dir;
 use super::strip_ip_prefix;
 use crate::config;
 use crate::error::{Error, ExportError, Result};
+use crate::infrastructure::io_diagnostic;
 use crate::model::LogRecord;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -109,7 +110,7 @@ fn open_for_write(path: &Path, write_mode: WriteMode) -> Result<(File, bool)> {
     ensure_parent_dir(path).map_err(|e| {
         Error::Export(ExportError::WriteFailed {
             path: path.to_path_buf(),
-            reason: format!("create dir failed: {e}"),
+            reason: format!("create dir failed: {}", io_diagnostic::describe(&e)),
         })
     })?;
 
@@ -131,7 +132,7 @@ fn open_for_write(path: &Path, write_mode: WriteMode) -> Result<(File, bool)> {
     .map_err(|e| {
         Error::Export(ExportError::WriteFailed {
             path: path.to_path_buf(),
-            reason: format!("open failed: {e}"),
+            reason: format!("open failed: {}", io_diagnostic::describe(&e)),
         })
     })?;
 
@@ -159,7 +160,7 @@ impl Exporter for CsvExporter {
                 .map_err(|e| {
                     Error::Export(ExportError::WriteFailed {
                         path: current_path.clone(),
-                        reason: format!("read CSV header failed: {e}"),
+                        reason: format!("read CSV header failed: {}", io_diagnostic::describe(&e)),
                     })
                 })?;
             if existing
@@ -181,7 +182,7 @@ impl Exporter for CsvExporter {
             writer.write_all(&header).map_err(|e| {
                 Error::Export(ExportError::WriteFailed {
                     path: current_path,
-                    reason: format!("write header failed: {e}"),
+                    reason: format!("write header failed: {}", io_diagnostic::describe(&e)),
                 })
             })?;
         }
@@ -234,7 +235,7 @@ impl Exporter for CsvExporter {
             writer.flush().map_err(|e| {
                 Error::Export(ExportError::WriteFailed {
                     path,
-                    reason: format!("flush failed: {e}"),
+                    reason: format!("flush failed: {}", io_diagnostic::describe(&e)),
                 })
             })?;
         }
@@ -501,7 +502,7 @@ pub(in crate::infrastructure::output::csv) fn write_record_preparsed(
     writer.write_all(line_buf).map_err(|e| {
         Error::Export(ExportError::WriteFailed {
             path: path.to_path_buf(),
-            reason: format!("write failed: {e}"),
+            reason: format!("write failed: {}", io_diagnostic::describe(&e)),
         })
     })
 }

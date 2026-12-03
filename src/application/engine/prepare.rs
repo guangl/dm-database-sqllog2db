@@ -125,7 +125,10 @@ pub(super) fn scan_log_file_for_matches(file_path: &str, cfg: &Config) -> Transa
     let records = match open_log_file(std::path::Path::new(file_path)) {
         Ok(it) => it,
         Err(e) => {
-            log::warn!("Pre-scan: failed to parse '{file_path}': {e}");
+            log::log!(
+                e.log_level(),
+                "Pre-scan: failed to parse '{file_path}': {e}"
+            );
             return TransactionMatches::default();
         }
     };
@@ -136,7 +139,10 @@ pub(super) fn scan_log_file_for_matches(file_path: &str, cfg: &Config) -> Transa
         let record = match result {
             Ok(r) => r,
             Err(e) => {
-                log::warn!("Pre-scan: skipping malformed record in '{file_path}': {e}");
+                log::log!(
+                    e.log_level(),
+                    "Pre-scan: skipping malformed record in '{file_path}': {e}"
+                );
                 continue;
             }
         };

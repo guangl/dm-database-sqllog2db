@@ -2,6 +2,7 @@
 use super::{ExportStats, Exporter, ensure_parent_dir, strip_ip_prefix};
 use crate::config::{ParquetCompression, ParquetExporterConfig};
 use crate::error::{Error, ExportError, Result};
+use crate::infrastructure::io_diagnostic;
 use crate::model::LogRecord;
 use arrow_array::builder::StringBuilder;
 use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
@@ -183,8 +184,12 @@ impl ParquetExporter {
             .map(ColumnBuffer::take_array)
             .collect();
         let schema = self.schema.as_ref().expect("initialized schema").clone();
-        let batch = RecordBatch::try_new(schema, arrays)
-            .map_err(|e| self.write_error(format!("build record batch failed: {e}")))?;
+        let batch = RecordBatch::try_new(schema, arrays).map_err(|e| {
+            self.write_error(format!(
+                "build record batch failed: {}",
+                io_diagnostic::describe_source(&e)
+            ))
+        })?;
         let path = self.path.clone();
         self.writer
             .as_mut()
@@ -198,7 +203,10 @@ impl ParquetExporter {
             .map_err(|e| {
                 Error::Export(ExportError::WriteFailed {
                     path,
-                    reason: format!("write row group failed: {e}"),
+                    reason: format!(
+                        "write row group failed: {}",
+                        io_diagnostic::describe_source(&e)
+                    ),
                 })
             })?;
         self.buffered_rows = 0;
@@ -216,14 +224,19 @@ impl ParquetExporter {
 
 impl Exporter for ParquetExporter {
     fn initialize(&mut self) -> Result<()> {
-        ensure_parent_dir(&self.path).map_err(|e| self.write_error(e.to_string()))?;
+        ensure_parent_dir(&self.path).map_err(|e| self.write_error(io_diagnostic::describe(&e)))?;
         let file = OpenOptions::new()
             .write(true)
             .create(self.overwrite)
             .create_new(!self.overwrite)
             .truncate(self.overwrite)
             .open(&self.path)
-            .map_err(|e| self.write_error(format!("open failed: {e}")))?;
+            .map_err(|e| {
+                self.write_error(format!(
+                    "open failed: {}",
+                    io_diagnostic::describe_source(&e)
+                ))
+            })?;
 
         let indices = self.active_indices();
         self.ordered_indices = indices;
@@ -233,8 +246,12 @@ impl Exporter for ParquetExporter {
             .set_max_row_group_row_count(Some(self.row_group_rows))
             .set_max_row_group_bytes(Some(MAX_BUFFERED_BYTES))
             .build();
-        let writer = ArrowWriter::try_new(file, schema.clone(), Some(properties))
-            .map_err(|e| self.write_error(format!("initialize writer failed: {e}")))?;
+        let writer = ArrowWriter::try_new(file, schema.clone(), Some(properties)).map_err(|e| {
+            self.write_error(format!(
+                "initialize writer failed: {}",
+                io_diagnostic::describe_source(&e)
+            ))
+        })?;
         self.columns = self
             .ordered_indices
             .iter()
@@ -277,9 +294,12 @@ impl Exporter for ParquetExporter {
     fn finalize(&mut self) -> Result<()> {
         self.flush_batch()?;
         if let Some(writer) = self.writer.take() {
-            writer
-                .close()
-                .map_err(|e| self.write_error(format!("finalize failed: {e}")))?;
+            writer.close().map_err(|e| {
+                self.write_error(format!(
+                    "finalize failed: {}",
+                    io_diagnostic::describe_source(&e)
+                ))
+            })?;
         }
         Ok(())
     }
