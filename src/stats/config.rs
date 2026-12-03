@@ -3,10 +3,12 @@
 /// Ranking metric for normalized SQL patterns in the stats report.
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum RankBy {
-    /// Number of executions.
+    /// Show the most frequent SQL patterns and the patterns with the highest P95.
     #[default]
     Count,
-    /// Sum of execution times across all calls to each pattern.
+    /// Show SQL patterns with the highest 95th-percentile execution time.
+    P95,
+    /// Show patterns with the highest cumulative execution time and the slowest individual executions.
     TotalTime,
 }
 

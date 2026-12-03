@@ -31,7 +31,7 @@ pub fn handle_stats(
     from: Option<String>,
     to: Option<String>,
 ) -> Result<()> {
-    handle_stats_with_detail(cfg, top, from, to, false, RankBy::Count)
+    handle_stats_with_detail(cfg, top, from, to, false, RankBy::Count, 1)
 }
 
 pub(super) fn handle_stats_with_detail(
@@ -41,6 +41,7 @@ pub(super) fn handle_stats_with_detail(
     to: Option<String>,
     verbose: bool,
     rank_by: RankBy,
+    min_calls: u64,
 ) -> Result<()> {
     let (effective_top, effective_from, effective_to) = merge_stats_options(cfg, top, from, to);
 
@@ -55,7 +56,7 @@ pub(super) fn handle_stats_with_detail(
         merged_cfg.stats.to
     );
 
-    crate::stats::run_stats_with_detail(&merged_cfg, effective_top, verbose, rank_by)
+    crate::stats::run_stats_with_detail(&merged_cfg, effective_top, verbose, rank_by, min_calls)
 }
 
 #[cfg(test)]

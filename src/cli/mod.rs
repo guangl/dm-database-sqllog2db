@@ -133,6 +133,7 @@ fn dispatch() -> Result<CommandOutcome> {
             source,
             top,
             rank_by,
+            min_calls,
         }) => {
             let (mut cfg, range) = runtime::load_source(source)?;
             cfg.validate_for_stats()?;
@@ -144,6 +145,7 @@ fn dispatch() -> Result<CommandOutcome> {
                 range.to,
                 cli.verbose,
                 rank_by,
+                min_calls,
             )?;
             Ok(CommandOutcome::Finished(0))
         }

@@ -221,11 +221,11 @@ fn total_time_rounds_after_summing_fractional_microseconds() {
     }
     acc.update_from(&make_record("SELECT b", 0.0, "2025-01-01"), None, Some(1.0));
 
-    let results = acc.into_ranked_results(RankBy::TotalTime);
+    let results = acc.finish();
     // Both totals display as 1 µs. The three-call pattern wins the tie.
-    let (sql, stats) = &results.patterns[0];
-    assert_eq!(sql, "SELECT a");
+    let row = results.top_patterns(RankBy::TotalTime, 1)[0];
+    assert_eq!(row.sql, "SELECT a");
     // The percentage denominator keeps all 1.75 µs, including the other pattern.
-    assert!((stats.total_elapsed_us - 0.75).abs() < f64::EPSILON);
+    assert!((row.stats.total_elapsed_us - 0.75).abs() < f64::EPSILON);
     assert!((results.total_elapsed_us - 1.75).abs() < f64::EPSILON);
 }

@@ -4,15 +4,15 @@ use crate::config::Config;
 use crate::error::{Error, ErrorStats, ParserError, Result};
 use std::borrow::Cow;
 
-/// 执行统计分析：流式扫描日志文件，聚合慢 SQL 与高频 SQL，并打印到终端。
+/// 执行统计分析：流式扫描日志文件，按调用次数和 P95 耗时列出 SQL 模式。
 ///
-/// `top_n` 必须 ≥ 1（由 Phase 51 的 CLI 层保证）。
+/// `top_n` 必须 ≥ 1。
 ///
 /// # Errors
 ///
 /// 时间范围非法或未找到任何日志文件时返回错误。
 pub fn run_stats(cfg: &Config, top_n: u32) -> Result<()> {
-    run_stats_with_detail(cfg, top_n, false, RankBy::Count)
+    run_stats_with_detail(cfg, top_n, false, RankBy::Count, 1)
 }
 
 pub(crate) fn run_stats_with_detail(
@@ -20,8 +20,9 @@ pub(crate) fn run_stats_with_detail(
     top_n: u32,
     verbose: bool,
     rank_by: RankBy,
+    min_calls: u64,
 ) -> Result<()> {
-    debug_assert!(top_n >= 1, "top_n must be >= 1 (Phase 51 CLI validation)");
+    debug_assert!(top_n >= 1, "top_n must be >= 1");
     validate_stats_time_range(&cfg.stats)?;
     let log_files = crate::input::InputResolver::configured_files(cfg)?;
     if log_files.is_empty() {
@@ -29,24 +30,25 @@ pub(crate) fn run_stats_with_detail(
             inputs: cfg.sqllog.inputs.clone(),
         }));
     }
-    let mut accumulator =
-        StatsAccumulator::new(top_n, cfg.stats.from.clone(), cfg.stats.to.clone());
+    let show_slow = verbose || matches!(rank_by, RankBy::TotalTime);
+    let mut accumulator = StatsAccumulator::for_report(
+        top_n,
+        cfg.stats.from.clone(),
+        cfg.stats.to.clone(),
+        show_slow,
+    );
     let mut errors = ErrorStats::default();
     let opened = crate::scanner::scan_files(
         &log_files,
         &mut |idx, record, source_us| {
-            let elapsed_us = match rank_by {
-                RankBy::Count => Some(f64::from(record.exectime) * 1000.0),
-                RankBy::TotalTime => source_us,
-            };
-            accumulator.update_from(record, verbose.then_some(idx), elapsed_us);
+            accumulator.update_from(record, verbose.then_some(idx), source_us);
         },
         &mut errors,
     );
     let (parsed, ora) = (accumulator.parsed, accumulator.ora);
     let missing_timing = accumulator.missing_timing;
-    let results = accumulator.into_ranked_results(rank_by);
-    if results.slow.is_empty() {
+    let results = accumulator.finish();
+    if results.patterns.is_empty() {
         let reason = if ora == 0 {
             format!("已解析 {parsed} 条记录，其中 [ORA] 为 0 条")
         } else {
@@ -59,10 +61,21 @@ pub(crate) fn run_stats_with_detail(
         };
         println!("已打开 {opened} 个文件，{reason}{failures}。");
     } else {
-        print_slow_sql(&results.slow, &log_files);
-        print_pattern_stats(&results, rank_by, verbose);
+        if show_slow {
+            print_slow_sql(&results.slow, &log_files);
+        }
+        let mut approximate_p95 = print_pattern_stats(&results, rank_by, min_calls, verbose);
+        if matches!(rank_by, RankBy::Count) {
+            approximate_p95 |= print_pattern_stats(&results, RankBy::P95, min_calls, verbose);
+        }
+        if approximate_p95 {
+            println!(
+                "有效耗时样本超过 {} 次的 SQL 模式使用近似 P95，分桶相对误差小于 0.8%。",
+                super::percentile::EXACT_LIMIT
+            );
+        }
         if missing_timing > 0 {
-            println!("累计耗时榜已跳过 {missing_timing} 条缺少有效执行耗时的 [ORA] 记录。");
+            println!("耗时统计已跳过 {missing_timing} 条缺少有效执行耗时的 [ORA] 记录。");
         }
     }
     Ok(())
@@ -106,41 +119,76 @@ fn print_slow_sql(slow_rows: &[aggregate::RankedSlowSql], files: &[std::path::Pa
     }
 }
 
-fn print_pattern_stats(results: &aggregate::RankedResults, rank_by: RankBy, verbose: bool) {
-    let n = results.patterns.len();
-    match rank_by {
-        RankBy::Count => println!("\n===== Frequent SQL (top {n}) ====="),
-        RankBy::TotalTime => {
-            println!("\n===== Total SQL time (top {n}) =====");
-            print!("{:>12}  {:>8}  ", "total_ms", "pct_time");
+fn print_pattern_stats(
+    results: &aggregate::StatsResults,
+    rank_by: RankBy,
+    min_calls: u64,
+    verbose: bool,
+) -> bool {
+    let rows = results.top_patterns(rank_by, min_calls);
+    let n = rows.len();
+    let title = match rank_by {
+        RankBy::Count => "Frequent SQL",
+        RankBy::P95 => "P95 SQL",
+        RankBy::TotalTime => "Total SQL time",
+    };
+    println!("\n===== {title} (top {n}) =====");
+    if rows.is_empty() {
+        match rank_by {
+            RankBy::Count => println!("没有调用次数达到 {min_calls} 次的 SQL 模式。"),
+            RankBy::P95 | RankBy::TotalTime => {
+                println!("没有调用次数达到 {min_calls} 次且有有效耗时的 SQL 模式。");
+            }
         }
+        return false;
     }
-    println!("{:>6}  {:>10}  {:>10}  SQL", "count", "avg_ms", "max_ms");
-    for (sql, stats) in &results.patterns {
-        if let RankBy::TotalTime = rank_by {
+    if matches!(rank_by, RankBy::TotalTime) {
+        println!(
+            "{:>12}  {:>8}  {:>6}  {:>10}  {:>10}  {:>10}  SQL",
+            "total_ms", "pct_time", "count", "avg_ms", "max_ms", "p95_ms"
+        );
+    } else {
+        println!(
+            "{:>6}  {:>10}  {:>11}  {:>10}  {:>10}  SQL",
+            "count", "p95_ms", "timed_count", "avg_ms", "max_ms"
+        );
+    }
+    let mut approximate_p95 = false;
+    for row in rows {
+        let stats = &row.stats;
+        approximate_p95 |= stats.timed_count > super::percentile::EXACT_LIMIT as u64;
+        let avg = optional_ms((stats.timed_count > 0).then(|| stats.avg_elapsed_ms()));
+        let max = optional_ms((stats.timed_count > 0).then_some(stats.max_elapsed_us / 1000.0));
+        let p95 = optional_ms(row.p95_us.map(|us| us / 1000.0));
+        let sql = if verbose {
+            Cow::Borrowed(row.sql.as_str())
+        } else {
+            Cow::Owned(brief(&row.sql))
+        };
+        if matches!(rank_by, RankBy::TotalTime) {
             let percent = if results.total_elapsed_us > 0.0 {
                 stats.total_elapsed_us / results.total_elapsed_us * 100.0
             } else {
                 0.0
             };
-            print!(
-                "{:>12}  {percent:>8.2}  ",
-                display_ms(stats.ranked_total_us() / 1000.0)
+            println!(
+                "{:>12}  {percent:>8.2}  {:>6}  {avg:>10}  {max:>10}  {p95:>10}  {sql}",
+                display_ms(stats.ranked_total_us() / 1000.0),
+                stats.timed_count
+            );
+        } else {
+            println!(
+                "{:>6}  {p95:>10}  {:>11}  {avg:>10}  {max:>10}  {sql}",
+                stats.call_count, stats.timed_count
             );
         }
-        println!(
-            "{:>6}  {:>10}  {:>10}  {}",
-            stats.call_count,
-            display_ms(stats.avg_elapsed_ms()),
-            display_ms(stats.max_elapsed_us / 1000.0),
-            if verbose {
-                Cow::Borrowed(sql.as_str())
-            } else {
-                Cow::Owned(brief(sql))
-            },
-        );
     }
     println!();
+    approximate_p95
+}
+
+fn optional_ms(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".to_owned(), display_ms)
 }
 
 /// Whole milliseconds stay compact; fractional durations show microsecond precision.
