@@ -1,8 +1,3 @@
-#[cfg(any(
-    feature = "sqllog",
-    feature = "driver-jdbc",
-    feature = "driver-dm-provider"
-))]
 use super::*;
 
 #[cfg(feature = "sqllog")]
@@ -97,4 +92,22 @@ fn dm_provider_logs_are_adapted_to_the_shared_record_model() {
 fn blank_files_keep_the_sql_log_parser_path() {
     let file = tempfile::NamedTempFile::new().unwrap();
     assert!(open_log_file(file.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn format_detection_retries_interrupted_reads_and_skips_whitespace() {
+    struct InterruptOnce<R>(Option<io::Error>, R);
+    impl<R: Read> Read for InterruptOnce<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(err) = self.0.take() {
+                return Err(err);
+            }
+            self.1.read(buf)
+        }
+    }
+
+    let mut input = vec![b' '; 32 * 1024];
+    input.extend_from_slice(b"\n\t [INFO");
+    let reader = InterruptOnce(Some(io::ErrorKind::Interrupted.into()), input.as_slice());
+    assert_eq!(detect_format(reader).unwrap(), InputFormat::DriverLog);
 }

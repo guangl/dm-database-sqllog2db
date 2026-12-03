@@ -1,6 +1,6 @@
 //! Export lifecycle: resolve inputs, prepare filters, execute and report.
-mod context;
 mod prepare;
+mod progress;
 mod record;
 mod report;
 mod sequential;
@@ -9,13 +9,16 @@ mod sequential;
 #[path = "../../../tests/unit/application/engine/mod.rs"]
 mod tests;
 
-use self::context::{Console, build_run_context};
-use self::prepare::{make_progress_bar, merge_trxid_prescan, resolve_input_files};
+use self::prepare::{merge_trxid_prescan, resolve_input_files};
+use self::progress::{Console, make_progress_bar};
 use self::report::{RunSummary, print_run_summary, write_error_log};
 use self::sequential::run_sequential;
 use crate::config::Config;
 use crate::domain::time_range::TimeRange;
 use crate::error::{Error, ErrorStats, Result};
+use crate::input::configured_files;
+use crate::pipeline::filters::build_pipeline;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -33,40 +36,45 @@ pub fn run(
     verbose: bool,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
-    run_with_time_range(cfg, quiet, verbose, interrupted, TimeRange::default())
+    let total_start = Instant::now();
+    run_with_files(
+        cfg,
+        quiet,
+        verbose,
+        interrupted,
+        TimeRange::default(),
+        configured_files(cfg)?,
+        total_start,
+    )
 }
 
-pub(crate) fn run_with_time_range(
+pub(crate) fn run_with_files(
     cfg: &Config,
     quiet: bool,
     verbose: bool,
     interrupted: &Arc<AtomicBool>,
     range: TimeRange,
+    log_files: Vec<PathBuf>,
+    total_start: Instant,
 ) -> Result<ErrorStats> {
-    let total_start = Instant::now();
-    let mut run_stats = ErrorStats::default();
-    let (log_files, is_stdin_pipe) = resolve_input_files(cfg)?;
+    let (log_files, is_stdin_pipe) = resolve_input_files(cfg, log_files)?;
     let merged = merge_trxid_prescan(cfg, &log_files, is_stdin_pipe, quiet);
     let final_cfg: &Config = merged.as_ref().unwrap_or(cfg);
-    let mut ctx = build_run_context(final_cfg);
+    let mut pipeline = build_pipeline(final_cfg);
     if range.from.is_some() || range.to.is_some() {
-        ctx.pipeline.add(Box::new(range));
+        pipeline.add(Box::new(range));
     }
-    let show_progress = !quiet;
-    let pb = make_progress_bar(show_progress, log_files.len());
+    let pb = make_progress_bar(!quiet, log_files.len());
     let console = Console {
         quiet,
         verbose,
         pb: pb.as_ref(),
     };
-    let (processed_files, stats) = run_sequential(&ctx, &log_files, &console, interrupted)?;
-    run_stats.merge(&stats);
-    let total_records: usize = processed_files.iter().map(|(_, c)| *c).sum();
-    run_stats.records_exported = total_records;
+    let output = run_sequential(final_cfg, &pipeline, &log_files, &console, interrupted)?;
     if let Some(pb) = &pb {
         pb.finish_and_clear();
     }
-    let error_file = write_error_log(final_cfg, &run_stats);
+    let error_file = write_error_log(final_cfg, &output.stats);
     if interrupted.load(Ordering::Acquire) {
         return Err(Error::Interrupted);
     }
@@ -80,10 +88,9 @@ pub(crate) fn run_with_time_range(
                 .ok_or(crate::error::ConfigError::NoExporters)?,
             error_file,
             elapsed: total_start.elapsed().as_secs_f64(),
-            processed_files: &processed_files,
-            total_records,
+            processed_files: &output.files,
         },
-        &run_stats,
+        &output.stats,
     );
-    Ok(run_stats)
+    Ok(output.stats)
 }

@@ -60,3 +60,21 @@ impl LogRecord {
         }
     }
 }
+
+/// Convert a source or aggregated duration to its integer representation.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "round first, then saturate to the integer export type"
+)]
+pub(crate) fn rounded_duration(value: impl Into<f64>) -> i64 {
+    let value = value.into();
+    if value.is_finite() {
+        value.round() as i64
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/domain/model.rs"]
+mod tests;

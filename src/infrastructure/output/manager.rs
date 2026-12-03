@@ -1,3 +1,4 @@
+use super::fields::Projection;
 use super::{CsvExporter, ParquetExporter};
 use super::{ExportStats, Exporter};
 use crate::config::Config;
@@ -32,32 +33,19 @@ impl ExporterManager {
     pub(crate) fn from_config(config: &Config) -> Result<Self> {
         info!("Initializing exporter manager...");
 
-        let normalize = config.replace_parameters.is_some();
-
-        let field_mask = config.output.as_ref().map_or(
-            crate::pipeline::FieldMask::ALL,
-            crate::pipeline::OutputConfig::field_mask,
-        );
-        let ordered_indices = config.output.as_ref().map_or_else(
-            || (0..crate::pipeline::FIELD_NAMES.len()).collect(),
-            crate::pipeline::OutputConfig::ordered_field_indices,
-        );
-
+        let projection =
+            Projection::from_config(config.output.as_ref(), config.replace_parameters.is_some());
         match config.exporter.active() {
             Some(ActiveExporter::Parquet(cfg)) => {
                 info!("Using Parquet exporter: {}", cfg.file);
                 let mut exporter = ParquetExporter::from_config(cfg);
-                exporter.normalize = normalize;
-                exporter.field_mask = field_mask;
-                exporter.ordered_indices = ordered_indices;
+                exporter.projection = projection;
                 Ok(Self::Parquet(Box::new(exporter)))
             }
             Some(ActiveExporter::Csv(cfg)) => {
                 info!("Using CSV exporter: {}", cfg.file);
                 let mut exporter = CsvExporter::from_config(cfg);
-                exporter.normalize = normalize;
-                exporter.field_mask = field_mask;
-                exporter.ordered_indices = ordered_indices;
+                exporter.projection = projection;
                 Ok(Self::Csv(Box::new(exporter)))
             }
             None => Err(Error::Config(ConfigError::NoExporters)),
@@ -84,21 +72,11 @@ impl ExporterManager {
             );
         }
     }
-}
 
-impl ExporterManager {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Parquet(_) => "Parquet",
             Self::Csv(_) => "CSV",
-        }
-    }
-
-    /// 当前 active exporter 是否应包含性能指标列（仅 CSV 路径有意义）。
-    pub fn csv_include_performance_metrics(&self) -> bool {
-        match self {
-            Self::Csv(exporter) => exporter.include_performance_metrics,
-            Self::Parquet(_) => true,
         }
     }
 
@@ -110,15 +88,14 @@ impl ExporterManager {
     }
 
     #[inline]
-    pub(crate) fn export_one_preparsed(
+    pub(crate) fn export_one_normalized(
         &mut self,
         sqllog: &LogRecord,
-        include_pm: bool,
         normalized: Option<&str>,
     ) -> Result<()> {
         match self {
-            Self::Parquet(e) => e.export_one_preparsed(sqllog, include_pm, normalized),
-            Self::Csv(e) => e.export_one_preparsed(sqllog, include_pm, normalized),
+            Self::Parquet(e) => e.export_one_normalized(sqllog, normalized),
+            Self::Csv(e) => e.export_one_normalized(sqllog, normalized),
         }
     }
 

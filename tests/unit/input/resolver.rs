@@ -1,16 +1,26 @@
 use super::*;
 
+fn resolve_inputs(inputs: Vec<String>) -> Result<Vec<PathBuf>> {
+    let cfg = Config {
+        sqllog: crate::config::SqllogConfig {
+            inputs,
+            path_deprecated: None,
+        },
+        ..Config::default()
+    };
+    configured_files(&cfg)
+}
+
 #[test]
 fn test_log_files_nonexistent_path() {
-    let p = InputResolver::new(vec!["/this/does/not/exist/at/all".to_string()]);
-    assert!(p.log_files().is_err());
+    let result = resolve_inputs(vec!["/this/does/not/exist/at/all".to_string()]);
+    assert!(result.is_err());
 }
 
 #[test]
 fn test_log_files_empty_directory() {
     let dir = tempfile::TempDir::new().unwrap();
-    let p = InputResolver::new(vec![dir.path().to_string_lossy().into_owned()]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![dir.path().to_string_lossy().into_owned()]).unwrap();
     assert_eq!(files, Vec::<std::path::PathBuf>::new());
 }
 
@@ -18,8 +28,7 @@ fn test_log_files_empty_directory() {
 fn test_log_files_with_log_file() {
     let dir = tempfile::TempDir::new().unwrap();
     std::fs::write(dir.path().join("test.log"), "").unwrap();
-    let p = InputResolver::new(vec![dir.path().to_string_lossy().into_owned()]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![dir.path().to_string_lossy().into_owned()]).unwrap();
     assert_eq!(files.len(), 1);
 }
 
@@ -29,8 +38,7 @@ fn test_log_files_ignores_non_log_files() {
     std::fs::write(dir.path().join("test.log"), "").unwrap();
     std::fs::write(dir.path().join("test.txt"), "").unwrap();
     std::fs::write(dir.path().join("test.csv"), "").unwrap();
-    let p = InputResolver::new(vec![dir.path().to_string_lossy().into_owned()]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![dir.path().to_string_lossy().into_owned()]).unwrap();
     assert_eq!(files.len(), 1);
 }
 
@@ -39,8 +47,7 @@ fn test_log_files_single_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let file_path = dir.path().join("single.log");
     std::fs::write(&file_path, "").unwrap();
-    let p = InputResolver::new(vec![file_path.to_string_lossy().into_owned()]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![file_path.to_string_lossy().into_owned()]).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0], file_path);
 }
@@ -51,8 +58,7 @@ fn test_log_files_sorted() {
     std::fs::write(dir.path().join("c.log"), "").unwrap();
     std::fs::write(dir.path().join("a.log"), "").unwrap();
     std::fs::write(dir.path().join("b.log"), "").unwrap();
-    let p = InputResolver::new(vec![dir.path().to_string_lossy().into_owned()]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![dir.path().to_string_lossy().into_owned()]).unwrap();
     assert_eq!(files.len(), 3);
     let names: Vec<_> = files
         .iter()
@@ -68,8 +74,7 @@ fn test_log_files_glob_pattern() {
     std::fs::write(dir.path().join("2025-02.log"), "").unwrap();
     std::fs::write(dir.path().join("other.txt"), "").unwrap();
     let pattern = format!("{}/*.log", dir.path().display());
-    let p = InputResolver::new(vec![pattern]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![pattern]).unwrap();
     assert_eq!(files.len(), 2);
 }
 
@@ -77,16 +82,14 @@ fn test_log_files_glob_pattern() {
 fn test_log_files_glob_no_match() {
     let dir = tempfile::TempDir::new().unwrap();
     let pattern = format!("{}/nomatch*.log", dir.path().display());
-    let p = InputResolver::new(vec![pattern]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![pattern]).unwrap();
     assert_eq!(files, Vec::<std::path::PathBuf>::new());
 }
 
 #[test]
 fn test_log_files_invalid_glob_pattern() {
     // '[' without closing ']' is an invalid glob pattern
-    let p = InputResolver::new(vec!["/tmp/[invalid".to_string()]);
-    let result = p.log_files();
+    let result = resolve_inputs(vec!["/tmp/[invalid".to_string()]);
     assert!(result.is_err());
 }
 
@@ -103,8 +106,7 @@ fn test_log_files_multi_input_merge_and_dedup() {
     let input_a = dir_a.to_string_lossy().into_owned();
     let input_b = dir_b.to_string_lossy().into_owned();
     // 重复 dir_a：dedup 应过滤掉
-    let p = InputResolver::new(vec![input_a.clone(), input_b, input_a]);
-    let files = p.log_files().unwrap();
+    let files = resolve_inputs(vec![input_a.clone(), input_b, input_a]).unwrap();
     assert_eq!(
         files.len(),
         2,
@@ -128,11 +130,11 @@ fn test_log_files_multi_input_mixes_file_dir_glob() {
     std::fs::write(dir2.join("c.log"), "").unwrap();
 
     let glob_pattern = format!("{}/*.log", dir2.display());
-    let p = InputResolver::new(vec![
+    let files = resolve_inputs(vec![
         single_log.to_string_lossy().into_owned(),
         dir1.to_string_lossy().into_owned(),
         glob_pattern,
-    ]);
-    let files = p.log_files().unwrap();
+    ])
+    .unwrap();
     assert_eq!(files.len(), 3, "expected 3 files, got: {files:?}");
 }

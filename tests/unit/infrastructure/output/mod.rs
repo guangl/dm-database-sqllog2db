@@ -52,37 +52,6 @@ fn test_strip_ip_prefix_empty() {
     assert_eq!(strip_ip_prefix(""), "");
 }
 
-// ── f32_ms_to_i64 ──────────────────────────────────────────
-#[test]
-fn test_f32_ms_to_i64_normal() {
-    assert_eq!(f32_ms_to_i64(100.0_f32), 100);
-}
-
-#[test]
-fn test_f32_ms_to_i64_nan() {
-    assert_eq!(f32_ms_to_i64(f32::NAN), 0);
-}
-
-#[test]
-fn test_f32_ms_to_i64_pos_infinity() {
-    assert_eq!(f32_ms_to_i64(f32::INFINITY), 0);
-}
-
-#[test]
-fn test_f32_ms_to_i64_neg_infinity() {
-    assert_eq!(f32_ms_to_i64(f32::NEG_INFINITY), 0);
-}
-
-#[test]
-fn test_f32_ms_to_i64_zero() {
-    assert_eq!(f32_ms_to_i64(0.0), 0);
-}
-
-#[test]
-fn test_f32_ms_to_i64_negative() {
-    assert_eq!(f32_ms_to_i64(-50.0), -50);
-}
-
 // ── ensure_parent_dir ──────────────────────────────────────
 #[test]
 fn test_ensure_parent_dir_existing() {
@@ -139,13 +108,6 @@ fn test_exporter_manager_debug_format() {
     let manager = ExporterManager::from_csv(exporter);
     let s = format!("{manager:?}");
     assert!(s.contains("ExporterManager"));
-}
-
-#[test]
-fn test_f32_ms_to_i64_large_positive() {
-    // Value larger than i64::MAX should return i64::MAX
-    let result = f32_ms_to_i64(f32::MAX);
-    assert_eq!(result, i64::MAX);
 }
 
 #[test]

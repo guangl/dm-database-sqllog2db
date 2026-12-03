@@ -1,7 +1,8 @@
-use super::ParquetExporter;
+use super::{ParquetExporter, Projection};
 use crate::config::{ParquetCompression, ParquetExporterConfig};
 use crate::exporter::Exporter;
 use crate::model::LogRecord;
+use crate::pipeline::OutputField;
 use arrow_array::{Int32Array, Int64Array, StringArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -27,7 +28,16 @@ fn writes_readable_parquet_with_projection() {
         row_group_rows: 1,
     };
     let mut exporter = ParquetExporter::from_config(&config);
-    exporter.ordered_indices = vec![10, 1, 11, 14, 15];
+    exporter.projection = Projection::new(
+        vec![
+            OutputField::Sql,
+            OutputField::Ep,
+            OutputField::ExecTimeMs,
+            OutputField::NormalizedSql,
+            OutputField::ExecTimeUs,
+        ],
+        true,
+    );
     exporter.initialize().unwrap();
     exporter
         .export_one_normalized(&sample_record(), Some("SELECT ?"))
@@ -83,3 +93,62 @@ fn writes_readable_parquet_with_projection() {
 
 use arrow_array::Array;
 use std::fs::File;
+
+#[test]
+fn default_schema_keeps_column_types_and_optional_metrics() {
+    use crate::model::SourceDuration;
+    use arrow_schema::DataType;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("metrics.parquet");
+    let mut exporter = ParquetExporter::from_config(&ParquetExporterConfig {
+        file: path.to_string_lossy().into_owned(),
+        row_group_rows: 2,
+        ..Default::default()
+    });
+    exporter.initialize().unwrap();
+    exporter.export(&LogRecord::default()).unwrap();
+    exporter
+        .export(&LogRecord {
+            source_duration: Some(SourceDuration::Microseconds(0)),
+            rowcount: 3,
+            ..LogRecord::default()
+        })
+        .unwrap();
+    exporter.finalize().unwrap();
+
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap()).unwrap();
+    for (field, name) in reader
+        .schema()
+        .fields()
+        .iter()
+        .zip(crate::pipeline::FIELD_NAMES)
+    {
+        let (data_type, nullable) = match *name {
+            "ep" => (DataType::Int32, false),
+            "exec_time_ms" | "row_count" | "exec_id" | "exec_time_us" => (DataType::Int64, true),
+            "tag" | "normalized_sql" => (DataType::Utf8, true),
+            _ => (DataType::Utf8, false),
+        };
+        assert_eq!(field.name(), name);
+        assert_eq!(field.data_type(), &data_type, "{name}");
+        assert_eq!(field.is_nullable(), nullable, "{name}");
+    }
+    let batch = reader.build().unwrap().next().unwrap().unwrap();
+    assert_eq!(batch.num_columns(), crate::pipeline::FIELD_NAMES.len());
+    assert_eq!(batch.num_rows(), 2);
+    for (name, second) in [
+        ("exec_time_ms", None),
+        ("row_count", Some(3)),
+        ("exec_id", Some(0)),
+        ("exec_time_us", Some(0)),
+    ] {
+        let column = batch
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(column.iter().collect::<Vec<_>>(), [None, second], "{name}");
+    }
+}

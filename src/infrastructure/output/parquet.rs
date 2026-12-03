@@ -1,9 +1,11 @@
 //! Parquet row-group export.
-use super::{ExportStats, Exporter, ensure_parent_dir, strip_ip_prefix};
+use super::fields::{FieldValue, Projection, RecordValues};
+use super::{ExportStats, Exporter, ensure_parent_dir};
 use crate::config::{ParquetCompression, ParquetExporterConfig};
 use crate::error::{Error, ExportError, Result};
 use crate::infrastructure::io_diagnostic;
 use crate::model::LogRecord;
+use crate::pipeline::OutputField;
 use arrow_array::builder::StringBuilder;
 use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -23,14 +25,15 @@ enum ColumnBuffer {
 }
 
 impl ColumnBuffer {
-    fn with_capacity(field_index: usize, capacity: usize) -> Self {
-        match field_index {
-            1 => Self::Int32(Vec::with_capacity(capacity)),
-            11..=13 | 15 => Self::Int64(Vec::with_capacity(capacity)),
-            _ => Self::Utf8(StringBuilder::with_capacity(
+    fn with_capacity(data_type: &DataType, capacity: usize) -> Self {
+        match data_type {
+            DataType::Int32 => Self::Int32(Vec::with_capacity(capacity)),
+            DataType::Int64 => Self::Int64(Vec::with_capacity(capacity)),
+            DataType::Utf8 => Self::Utf8(StringBuilder::with_capacity(
                 capacity,
                 capacity.saturating_mul(16),
             )),
+            _ => unreachable!("unsupported export column type {data_type}"),
         }
     }
 
@@ -54,9 +57,7 @@ pub struct ParquetExporter {
     buffered_rows: usize,
     buffered_bytes: usize,
     stats: ExportStats,
-    pub(crate) normalize: bool,
-    pub(crate) field_mask: crate::pipeline::FieldMask,
-    pub(crate) ordered_indices: Vec<usize>,
+    pub(super) projection: Projection,
 }
 
 impl std::fmt::Debug for ParquetExporter {
@@ -86,31 +87,24 @@ impl ParquetExporter {
             buffered_rows: 0,
             buffered_bytes: 0,
             stats: ExportStats::new(),
-            normalize: true,
-            field_mask: crate::pipeline::FieldMask::ALL,
-            ordered_indices: (0..crate::pipeline::FIELD_NAMES.len()).collect(),
+            projection: Projection::from_config(None, true),
         }
     }
 
-    fn active_indices(&self) -> Vec<usize> {
-        self.ordered_indices
+    fn build_schema(fields: &[OutputField]) -> SchemaRef {
+        let fields = fields
             .iter()
-            .copied()
-            .filter(|&idx| idx != 14 || self.normalize)
-            .collect()
-    }
-
-    fn build_schema(indices: &[usize]) -> SchemaRef {
-        let fields = indices
-            .iter()
-            .map(|&idx| {
-                let data_type = match idx {
-                    1 => DataType::Int32,
-                    11..=13 | 15 => DataType::Int64,
-                    _ => DataType::Utf8,
+            .map(|&field| {
+                let (data_type, nullable) = match field {
+                    OutputField::Ep => (DataType::Int32, false),
+                    OutputField::ExecTimeMs
+                    | OutputField::RowCount
+                    | OutputField::ExecId
+                    | OutputField::ExecTimeUs => (DataType::Int64, true),
+                    OutputField::Tag | OutputField::NormalizedSql => (DataType::Utf8, true),
+                    _ => (DataType::Utf8, false),
                 };
-                let nullable = matches!(idx, 9 | 11..=15);
-                Field::new(crate::pipeline::FIELD_NAMES[idx], data_type, nullable)
+                Field::new(field.name(), data_type, nullable)
             })
             .collect::<Vec<_>>();
         Arc::new(Schema::new(fields))
@@ -127,36 +121,17 @@ impl ParquetExporter {
     }
 
     fn append_record(&mut self, sqllog: &LogRecord, normalized: Option<&str>) {
-        let has_metrics = sqllog.exec_id != 0 || sqllog.exectime > 0.0 || sqllog.rowcount != 0;
-        for (column, &idx) in self.columns.iter_mut().zip(&self.ordered_indices) {
-            match (column, idx) {
-                (ColumnBuffer::Utf8(v), 0) => v.append_value(&sqllog.ts),
-                (ColumnBuffer::Int32(v), 1) => v.push(Some(i32::from(sqllog.ep))),
-                (ColumnBuffer::Utf8(v), 2) => v.append_value(&sqllog.sess_id),
-                (ColumnBuffer::Utf8(v), 3) => v.append_value(&sqllog.thrd_id),
-                (ColumnBuffer::Utf8(v), 4) => v.append_value(&sqllog.username),
-                (ColumnBuffer::Utf8(v), 5) => v.append_value(&sqllog.trxid),
-                (ColumnBuffer::Utf8(v), 6) => v.append_value(&sqllog.statement),
-                (ColumnBuffer::Utf8(v), 7) => v.append_value(&sqllog.appname),
-                (ColumnBuffer::Utf8(v), 8) => {
-                    v.append_value(strip_ip_prefix(&sqllog.client_ip));
+        let values = RecordValues::new(sqllog, normalized);
+        for (column, &field) in self.columns.iter_mut().zip(&self.projection.fields) {
+            match (column, values.get(field)) {
+                (ColumnBuffer::Utf8(buffer), FieldValue::Text(value) | FieldValue::Sql(value)) => {
+                    buffer.append_option(value);
                 }
-                (ColumnBuffer::Utf8(v), 9) => v.append_option(sqllog.tag.as_deref()),
-                (ColumnBuffer::Utf8(v), 10) => v.append_value(&sqllog.sql),
-                (ColumnBuffer::Int64(v), 11) => {
-                    v.push(sqllog.exec_time_ms());
+                (ColumnBuffer::Int32(buffer), FieldValue::Ep(value)) => {
+                    buffer.push(Some(i32::from(value)));
                 }
-                (ColumnBuffer::Int64(v), 15) => {
-                    v.push(sqllog.exec_time_us());
-                }
-                (ColumnBuffer::Int64(v), 12) => {
-                    v.push(has_metrics.then(|| i64::from(sqllog.rowcount)));
-                }
-                (ColumnBuffer::Int64(v), 13) => v.push(has_metrics.then_some(sqllog.exec_id)),
-                (ColumnBuffer::Utf8(v), 14) => {
-                    v.append_option(normalized);
-                }
-                _ => unreachable!("column buffer type matches validated field index"),
+                (ColumnBuffer::Int64(buffer), FieldValue::Integer(value)) => buffer.push(value),
+                _ => unreachable!("column buffer matches the schema for {field:?}"),
             }
         }
         self.buffered_rows += 1;
@@ -238,9 +213,7 @@ impl Exporter for ParquetExporter {
                 ))
             })?;
 
-        let indices = self.active_indices();
-        self.ordered_indices = indices;
-        let schema = Self::build_schema(&self.ordered_indices);
+        let schema = Self::build_schema(&self.projection.fields);
         let properties = WriterProperties::builder()
             .set_compression(self.compression())
             .set_max_row_group_row_count(Some(self.row_group_rows))
@@ -252,10 +225,10 @@ impl Exporter for ParquetExporter {
                 io_diagnostic::describe_source(&e)
             ))
         })?;
-        self.columns = self
-            .ordered_indices
+        self.columns = schema
+            .fields()
             .iter()
-            .map(|&idx| ColumnBuffer::with_capacity(idx, self.row_group_rows))
+            .map(|field| ColumnBuffer::with_capacity(field.data_type(), self.row_group_rows))
             .collect();
         self.schema = Some(schema);
         self.writer = Some(writer);
@@ -280,15 +253,6 @@ impl Exporter for ParquetExporter {
             self.flush_batch()?;
         }
         Ok(())
-    }
-
-    fn export_one_preparsed(
-        &mut self,
-        sqllog: &LogRecord,
-        _include_pm: bool,
-        normalized: Option<&str>,
-    ) -> Result<()> {
-        self.export_one_normalized(sqllog, normalized)
     }
 
     fn finalize(&mut self) -> Result<()> {

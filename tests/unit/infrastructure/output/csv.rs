@@ -1,8 +1,10 @@
 use super::super::Exporter;
 use super::CsvExporter;
-use super::write_csv_escaped;
+use super::Projection;
+use super::row::write_csv_escaped;
 use crate::input::open_log_file;
 use crate::model::LogRecord;
+use crate::pipeline::OutputField;
 
 fn parse_records(path: &std::path::Path) -> Vec<LogRecord> {
     open_log_file(path)
@@ -59,7 +61,7 @@ fn test_csv_no_normalize() {
     let records = parse_records(&logfile);
 
     let mut exporter = CsvExporter::new(&outfile);
-    exporter.normalize = false;
+    exporter.projection = Projection::from_config(None, false);
     exporter.initialize().unwrap();
     for r in &records {
         exporter.export_one_normalized(r, None).unwrap();
@@ -80,7 +82,6 @@ fn test_csv_export_with_normalized() {
     let records = parse_records(&logfile);
 
     let mut exporter = CsvExporter::new(&outfile);
-    exporter.normalize = true;
     exporter.initialize().unwrap();
     for (i, r) in records.iter().enumerate() {
         let ns = format!("SELECT * FROM t WHERE id=?_{i}");
@@ -255,13 +256,10 @@ fn test_csv_from_config() {
 
 #[test]
 fn test_csv_header_field_order() {
-    use crate::pipeline::FieldMask;
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&path);
-    exporter.field_mask =
-        FieldMask::from_names(&["sql".to_string(), "username".to_string()]).unwrap();
-    exporter.ordered_indices = vec![10, 4]; // sql=10, username=4
+    exporter.projection = Projection::new(vec![OutputField::Sql, OutputField::Username], true);
     exporter.initialize().unwrap();
     exporter.finalize().unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
@@ -275,8 +273,6 @@ fn test_csv_header_full_order() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&path);
-    exporter.normalize = true;
-    // ordered_indices 默认全量 [0..16)，无需修改
     exporter.initialize().unwrap();
     exporter.finalize().unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
@@ -290,8 +286,7 @@ fn test_csv_header_no_normalized_sql_when_normalize_false() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&path);
-    exporter.normalize = false;
-    // ordered_indices 默认全量，但 idx=14 应被跳过
+    exporter.projection = Projection::from_config(None, false);
     exporter.initialize().unwrap();
     exporter.finalize().unwrap();
     let content = std::fs::read_to_string(&path).unwrap();
@@ -302,9 +297,6 @@ fn test_csv_header_no_normalized_sql_when_normalize_false() {
 
 #[test]
 fn test_csv_field_order() {
-    // 验证数据行按 ordered_indices=[10,4] 顺序输出（sql, username 两列）
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("t.log");
     std::fs::write(
@@ -315,10 +307,7 @@ fn test_csv_field_order() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    exporter.normalize = false;
-    exporter.field_mask =
-        FieldMask::from_names(&["sql".to_string(), "username".to_string()]).unwrap();
-    exporter.ordered_indices = vec![10, 4]; // sql=10, username=4
+    exporter.projection = Projection::new(vec![OutputField::Sql, OutputField::Username], false);
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -338,8 +327,6 @@ fn test_csv_field_order() {
 
 #[test]
 fn test_csv_field_order_normalized_sql_skipped_when_normalize_false() {
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("t.log");
     std::fs::write(
@@ -350,10 +337,8 @@ fn test_csv_field_order_normalized_sql_skipped_when_normalize_false() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    exporter.normalize = false;
-    // ordered_indices 含 14（normalized_sql），但 normalize=false 时应跳过（D-03）
-    exporter.ordered_indices = vec![10, 14]; // sql, normalized_sql（后者被跳过）
-    exporter.field_mask = FieldMask::from_names(&["sql".to_string()]).unwrap();
+    exporter.projection =
+        Projection::new(vec![OutputField::Sql, OutputField::NormalizedSql], false);
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -503,9 +488,6 @@ fn test_csv_default_include_pm_true_keeps_existing_behavior() {
 
 #[test]
 fn test_csv_all_zero_metrics_outputs_empty_columns() {
-    // 覆盖 writer.rs:82 的 b",," 分支：has_metrics=false（exec_id=0 && exectime=0.0 && rowcount=0）
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("zero.log");
     // EXECTIME: 0(ms) ROWCOUNT: 0(rows) EXEC_ID: 0 => has_metrics = false
@@ -517,8 +499,6 @@ fn test_csv_all_zero_metrics_outputs_empty_columns() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    // 全量字段（FieldMask::ALL），走 writer.rs:46 全量路径
-    exporter.field_mask = FieldMask::ALL;
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -537,21 +517,20 @@ fn test_csv_all_zero_metrics_outputs_empty_columns() {
 
 #[test]
 fn test_csv_projection_subset_emits_only_requested_columns() {
-    // 覆盖 writer.rs:93 非全量分支 + idx=0/1/2 match 分支
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("t.log");
     write_test_log(&log, 3);
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    exporter.normalize = false;
-    // 设置三字段投影：ts(0), ep(1), sess_id(2)
-    exporter.field_mask =
-        FieldMask::from_names(&["ts".to_string(), "ep".to_string(), "sess_id".to_string()])
-            .unwrap();
-    exporter.ordered_indices = vec![0, 1, 2];
+    exporter.projection = Projection::new(
+        vec![
+            OutputField::Timestamp,
+            OutputField::Ep,
+            OutputField::SessionId,
+        ],
+        false,
+    );
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -575,9 +554,6 @@ fn test_csv_projection_subset_emits_only_requested_columns() {
 
 #[test]
 fn test_csv_projection_statement_appname_client_ip_tag() {
-    // 覆盖 writer.rs idx=6/7/8/9 四条 match 分支
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("t.log");
     std::fs::write(
@@ -588,15 +564,15 @@ fn test_csv_projection_statement_appname_client_ip_tag() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    exporter.normalize = false;
-    exporter.field_mask = FieldMask::from_names(&[
-        "statement".to_string(),
-        "appname".to_string(),
-        "client_ip".to_string(),
-        "tag".to_string(),
-    ])
-    .unwrap();
-    exporter.ordered_indices = vec![6, 7, 8, 9]; // statement/appname/client_ip/tag
+    exporter.projection = Projection::new(
+        vec![
+            OutputField::Statement,
+            OutputField::AppName,
+            OutputField::ClientIp,
+            OutputField::Tag,
+        ],
+        false,
+    );
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -625,9 +601,6 @@ fn test_csv_projection_statement_appname_client_ip_tag() {
 
 #[test]
 fn test_csv_projection_preserves_explicit_zero_ms() {
-    // 覆盖 writer.rs:161/172/183 has_metrics=false 时不写 itoa 的分支（投影路径）
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("zero.log");
     // EXEC_ID=0, EXECTIME=0, ROWCOUNT=0 => has_metrics = false
@@ -639,16 +612,15 @@ fn test_csv_projection_preserves_explicit_zero_ms() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    exporter.normalize = false;
-    // 仅投影性能指标列
-    exporter.field_mask = FieldMask::from_names(&[
-        "exec_time_ms".to_string(),
-        "exec_time_us".to_string(),
-        "row_count".to_string(),
-        "exec_id".to_string(),
-    ])
-    .unwrap();
-    exporter.ordered_indices = vec![11, 15, 12, 13];
+    exporter.projection = Projection::new(
+        vec![
+            OutputField::ExecTimeMs,
+            OutputField::ExecTimeUs,
+            OutputField::RowCount,
+            OutputField::ExecId,
+        ],
+        false,
+    );
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
@@ -663,9 +635,6 @@ fn test_csv_projection_preserves_explicit_zero_ms() {
 
 #[test]
 fn test_csv_projection_with_normalize_idx_14() {
-    // 覆盖 writer.rs:187-194 idx=14 normalize=true 分支
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("t.log");
     std::fs::write(
@@ -676,10 +645,7 @@ fn test_csv_projection_with_normalize_idx_14() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    exporter.normalize = true;
-    // 仅投影 normalized_sql 列（idx=14）
-    exporter.field_mask = FieldMask::from_names(&["normalized_sql".to_string()]).unwrap();
-    exporter.ordered_indices = vec![14];
+    exporter.projection = Projection::new(vec![OutputField::NormalizedSql], true);
     exporter.initialize().unwrap();
 
     let normalized_sql = "SELECT * FROM t WHERE id=?";
@@ -705,9 +671,6 @@ fn test_csv_projection_with_normalize_idx_14() {
 
 #[test]
 fn test_csv_projection_with_normalize_none_emits_empty_idx_14() {
-    // 覆盖 writer.rs:189-193 normalized_sql=None 时 idx=14 输出空的子分支
-    use crate::pipeline::FieldMask;
-
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("t.log");
     std::fs::write(
@@ -718,14 +681,10 @@ fn test_csv_projection_with_normalize_none_emits_empty_idx_14() {
 
     let out = dir.path().join("out.csv");
     let mut exporter = CsvExporter::new(&out);
-    exporter.normalize = true;
-    // 仅投影 normalized_sql 列（idx=14），但传入 None
-    exporter.field_mask = FieldMask::from_names(&["normalized_sql".to_string()]).unwrap();
-    exporter.ordered_indices = vec![14];
+    exporter.projection = Projection::new(vec![OutputField::NormalizedSql], true);
     exporter.initialize().unwrap();
 
     for record in parse_records(&log) {
-        // 传入 None，期望 idx=14 列为空
         exporter.export_one_normalized(&record, None).unwrap();
     }
     exporter.finalize().unwrap();
@@ -736,5 +695,47 @@ fn test_csv_projection_with_normalize_none_emits_empty_idx_14() {
     assert_eq!(
         data_row, "",
         "normalized_sql=None 时数据行应为空，实际: {data_row}"
+    );
+}
+
+#[test]
+fn default_and_projected_rows_preserve_column_values_and_sql_quoting() {
+    use super::row::CsvRow;
+    use crate::model::SourceDuration;
+
+    let record = LogRecord {
+        ts: "time".into(),
+        ep: 2,
+        sess_id: "session".into(),
+        thrd_id: "thread".into(),
+        username: "user".into(),
+        trxid: "transaction".into(),
+        statement: "statement".into(),
+        appname: "app".into(),
+        client_ip: "::FFFF:127.0.0.1".into(),
+        sql: "SELECT \"x\", 1".into(),
+        rowcount: 3,
+        source_duration: Some(SourceDuration::Microseconds(0)),
+        ..LogRecord::default()
+    };
+    let mut row = CsvRow::new();
+    let normalized = Some("SELECT \"x\", ?");
+    assert_eq!(
+        row.encode(&record, normalized, &Projection::from_config(None, true), true),
+        b"time,2,session,thread,user,transaction,statement,app,127.0.0.1,,\"SELECT \"\"x\"\", 1\",,3,0,\"SELECT \"\"x\"\", ?\",0\n",
+    );
+
+    let projection = Projection::new(
+        vec![
+            OutputField::ExecTimeUs,
+            OutputField::Sql,
+            OutputField::NormalizedSql,
+            OutputField::Sql,
+        ],
+        true,
+    );
+    assert_eq!(
+        row.encode(&record, normalized, &projection, false),
+        b"\"SELECT \"\"x\"\", 1\",\"SELECT \"\"x\"\", ?\",\"SELECT \"\"x\"\", 1\"\n",
     );
 }

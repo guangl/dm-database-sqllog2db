@@ -3,6 +3,7 @@
 pub mod csv;
 pub mod parquet;
 
+mod fields;
 mod manager;
 
 #[cfg(test)]
@@ -115,23 +116,6 @@ pub(crate) fn strip_ip_prefix(ip: &str) -> &str {
         &ip[PREFIX.len()..]
     } else {
         ip
-    }
-}
-
-#[inline]
-pub(crate) fn f32_ms_to_i64(ms: f32) -> i64 {
-    rounded_duration(f64::from(ms))
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "round first, then saturate to the integer export type"
-)]
-pub(crate) fn rounded_duration(value: f64) -> i64 {
-    if value.is_finite() {
-        value.round() as i64
-    } else {
-        0
     }
 }
 

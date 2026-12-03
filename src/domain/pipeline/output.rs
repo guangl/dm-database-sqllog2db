@@ -1,26 +1,63 @@
-/// CSV 和 Parquet 可用的导出字段。
-pub const FIELD_NAMES: &[&str] = &[
-    "ts",             // 0
-    "ep",             // 1
-    "sess_id",        // 2
-    "thrd_id",        // 3
-    "username",       // 4
-    "trx_id",         // 5
-    "statement",      // 6
-    "appname",        // 7
-    "client_ip",      // 8
-    "tag",            // 9
-    "sql",            // 10
-    "exec_time_ms",   // 11
-    "row_count",      // 12
-    "exec_id",        // 13
-    "normalized_sql", // 14
-    "exec_time_us",   // 15
-];
+use serde::Deserialize;
+
+// Keep the config names, the public mask bits and the default column order aligned.
+macro_rules! output_fields {
+    ($($field:ident => $name:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum OutputField {
+            $($field),+
+        }
+
+        impl OutputField {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$field),+];
+        }
+
+        /// CSV 和 Parquet 可用的导出字段，按默认列顺序排列。
+        pub const FIELD_NAMES: &[&str] = &[$($name),+];
+    };
+}
+
+output_fields! {
+    Timestamp => "ts",
+    Ep => "ep",
+    SessionId => "sess_id",
+    ThreadId => "thrd_id",
+    Username => "username",
+    TransactionId => "trx_id",
+    Statement => "statement",
+    AppName => "appname",
+    ClientIp => "client_ip",
+    Tag => "tag",
+    Sql => "sql",
+    ExecTimeMs => "exec_time_ms",
+    RowCount => "row_count",
+    ExecId => "exec_id",
+    NormalizedSql => "normalized_sql",
+    ExecTimeUs => "exec_time_us",
+}
+
+impl OutputField {
+    pub(crate) fn name(self) -> &'static str {
+        FIELD_NAMES[self as usize]
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|field| field.name() == name)
+    }
+
+    pub(crate) fn is_metric(self) -> bool {
+        matches!(
+            self,
+            Self::ExecTimeMs | Self::RowCount | Self::ExecId | Self::ExecTimeUs
+        )
+    }
+}
 
 /// 字段投影掩码：u16 位图，bit i=1 表示导出第 i 个字段
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FieldMask(pub u16);
+
+const _: () = assert!(OutputField::ALL.len() <= u16::BITS as usize);
 
 impl FieldMask {
     /// 包含所有可选字段。
@@ -34,10 +71,9 @@ impl FieldMask {
     pub fn from_names(names: &[String]) -> std::result::Result<Self, String> {
         let mut mask = 0u16;
         for name in names {
-            match FIELD_NAMES.iter().position(|&n| n == name.as_str()) {
-                Some(idx) => mask |= 1u16 << idx,
-                None => return Err(format!("unknown field: '{name}'")),
-            }
+            let field =
+                OutputField::from_name(name).ok_or_else(|| format!("unknown field: '{name}'"))?;
+            mask |= 1u16 << field as usize;
         }
         Ok(Self(mask))
     }
@@ -53,7 +89,7 @@ impl FieldMask {
     #[inline]
     #[must_use]
     pub fn includes_normalized_sql(self) -> bool {
-        self.is_active(14)
+        self.is_active(OutputField::NormalizedSql as usize)
     }
 }
 
@@ -62,8 +98,6 @@ impl Default for FieldMask {
         Self::ALL
     }
 }
-
-use serde::Deserialize;
 
 /// `[output]` 配置段：字段投影
 #[derive(Debug, Deserialize, Clone, Default)]
@@ -87,12 +121,18 @@ impl OutputConfig {
     /// 按用户配置顺序返回字段索引列表，供 exporter 写入时按序遍历。
     #[must_use]
     pub fn ordered_field_indices(&self) -> Vec<usize> {
-        match &self.fields {
-            None => (0..FIELD_NAMES.len()).collect(),
-            Some(names) if names.is_empty() => (0..FIELD_NAMES.len()).collect(),
+        self.ordered_fields()
+            .into_iter()
+            .map(|field| field as usize)
+            .collect()
+    }
+
+    pub(crate) fn ordered_fields(&self) -> Vec<OutputField> {
+        match self.fields.as_deref() {
+            None | Some([]) => OutputField::ALL.to_vec(),
             Some(names) => names
                 .iter()
-                .filter_map(|name| FIELD_NAMES.iter().position(|&n| n == name.as_str()))
+                .filter_map(|name| OutputField::from_name(name))
                 .collect(),
         }
     }
