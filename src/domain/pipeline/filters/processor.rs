@@ -1,5 +1,6 @@
 use super::matcher::Predicate;
 use crate::config::Config;
+use crate::domain::time_range::TimeRange;
 use crate::model::LogRecord;
 use crate::pipeline::{FiltersFeature, LogProcessor, Pipeline};
 use std::collections::HashSet;
@@ -15,7 +16,7 @@ pub(crate) fn build_pipeline(cfg: &Config) -> Pipeline {
 }
 
 struct FilterProcessor {
-    base_filters: Vec<Predicate>,
+    range: TimeRange,
     transactions: super::transaction::TransactionFilters,
     include_groups: Vec<Vec<Predicate>>,
     exclude_groups: Vec<Vec<Predicate>>,
@@ -81,13 +82,6 @@ fn build_exclude_groups(f: &FiltersFeature) -> Vec<Vec<Predicate>> {
 
 impl FilterProcessor {
     fn from_feature(f: &FiltersFeature) -> Self {
-        let mut base_filters = Vec::new();
-        if let Some(start) = &f.include.start_ts {
-            base_filters.push(Predicate::TimestampAtLeast(start.clone()));
-        }
-        if let Some(end) = &f.include.end_ts {
-            base_filters.push(Predicate::TimestampAtMost(end.clone()));
-        }
         let include_groups = build_include_groups(f);
         let exclude_groups = build_exclude_groups(f);
         let trxid_set = f.include.trxids.clone();
@@ -97,7 +91,10 @@ impl FilterProcessor {
             || exclude_groups.iter().any(|g| !g.is_empty())
             || trxid_set.is_some();
         Self {
-            base_filters,
+            range: TimeRange {
+                from: f.include.start_ts.clone(),
+                to: f.include.end_ts.clone(),
+            },
             transactions: super::transaction::TransactionFilters::new(f),
             include_groups,
             exclude_groups,
@@ -113,10 +110,7 @@ impl LogProcessor for FilterProcessor {
     }
 
     fn process_with_meta(&self, record: &LogRecord) -> bool {
-        if !self
-            .base_filters
-            .iter()
-            .all(|filter| filter.matches(record))
+        if !self.range.contains(&record.ts)
             || !self.transactions.includes(record)
             || self.transactions.excludes(record)
         {

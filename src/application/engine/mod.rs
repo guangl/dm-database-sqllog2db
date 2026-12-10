@@ -58,6 +58,7 @@ pub(crate) fn run_with_files(
     total_start: Instant,
 ) -> Result<ErrorStats> {
     let (log_files, is_stdin_pipe) = resolve_input_files(cfg, log_files)?;
+    prepare::check_output_identity(cfg, &log_files)?;
     let merged = merge_trxid_prescan(cfg, &log_files, is_stdin_pipe, quiet);
     let final_cfg: &Config = merged.as_ref().unwrap_or(cfg);
     let mut pipeline = build_pipeline(final_cfg);

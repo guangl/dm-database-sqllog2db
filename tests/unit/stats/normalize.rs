@@ -52,3 +52,17 @@ fn test_unclosed_string_does_not_panic() {
     let result = normalize_sql("SELECT 'unclosed");
     assert_eq!(result, "SELECT ?");
 }
+
+#[test]
+fn regression_binary_signs_survive_normalization() {
+    assert_eq!(
+        normalize_sql("SELECT 1+2, 1-2, (3) -4, col +5, -6, a=-7"),
+        "SELECT ?+?, ?-?, (?) -?, col +?, ?, a=?"
+    );
+}
+
+#[test]
+fn regression_quoted_identifiers_survive_normalization() {
+    let sql = r#"SELECT "1","2","a""3","it's 4" FROM "123" WHERE x=1"#;
+    assert_eq!(normalize_sql(sql), sql.replace("x=1", "x=?"));
+}

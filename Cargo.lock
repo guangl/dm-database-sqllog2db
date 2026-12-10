@@ -532,6 +532,7 @@ dependencies = [
  "memchr",
  "parquet",
  "predicates",
+ "same-file",
  "serde",
  "tempfile",
  "thiserror",

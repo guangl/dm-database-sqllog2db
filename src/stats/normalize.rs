@@ -20,63 +20,71 @@ pub fn normalize_sql(sql: &str) -> String {
     let len = bytes.len();
     let mut output = Vec::with_capacity(len);
     let mut cursor = 0usize;
-    let mut prev_was_ident_char = false;
+    let mut expects_operand = true;
 
     while cursor < len {
-        let byte = bytes[cursor];
-        match byte {
-            b'\'' => {
-                cursor = skip_string_literal(bytes, cursor + 1, len);
+        let start = cursor;
+        let byte = bytes[start];
+        let rest = &bytes[start..];
+        if let Some(length) = crate::domain::sql_text::comment_end(rest) {
+            cursor += length;
+        } else if matches!(byte, b'\'' | b'"') {
+            cursor += crate::domain::sql_text::quoted_end(rest).unwrap_or(rest.len());
+            expects_operand = false;
+            if byte == b'\'' {
                 output.push(b'?');
-                prev_was_ident_char = false;
+                continue;
             }
-            byte_val if byte_val.is_ascii_digit() && !prev_was_ident_char => {
-                cursor = skip_number_literal(bytes, cursor, len);
-                output.push(b'?');
-                prev_was_ident_char = false;
-            }
-            b'-' | b'+'
-                if !prev_was_ident_char
-                    && cursor + 1 < len
-                    && bytes[cursor + 1].is_ascii_digit() =>
-            {
-                // 负号或正号紧跟数字时，整体视为一个带符号的数字字面量，用单个 `?` 替换
-                cursor = skip_number_literal(bytes, cursor + 1, len);
-                output.push(b'?');
-                prev_was_ident_char = false;
-            }
-            _ => {
-                output.push(byte);
-                prev_was_ident_char = byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+        } else if byte.is_ascii_digit()
+            || (expects_operand
+                && matches!(byte, b'+' | b'-')
+                && rest.get(1).is_some_and(u8::is_ascii_digit))
+        {
+            let digits = start + usize::from(!byte.is_ascii_digit());
+            cursor = skip_number_literal(bytes, digits, len);
+            output.push(b'?');
+            expects_operand = false;
+            continue;
+        } else if is_ident_byte(byte) {
+            cursor += 1;
+            while cursor < len && is_ident_byte(bytes[cursor]) {
                 cursor += 1;
             }
+            let word = &bytes[start..cursor];
+            expects_operand = [
+                b"SELECT".as_slice(),
+                b"DISTINCT",
+                b"ALL",
+                b"WHERE",
+                b"AND",
+                b"OR",
+                b"NOT",
+                b"BETWEEN",
+                b"WHEN",
+                b"THEN",
+                b"ELSE",
+                b"BY",
+                b"RETURN",
+                b"DEFAULT",
+                b"HAVING",
+                b"ON",
+            ]
+            .iter()
+            .any(|keyword| word.eq_ignore_ascii_case(keyword));
+        } else {
+            cursor += 1;
+            if !byte.is_ascii_whitespace() {
+                expects_operand = !matches!(byte, b')' | b']' | b'?');
+            }
         }
+        output.extend_from_slice(&bytes[start..cursor]);
     }
 
     String::from_utf8(output).expect("normalize_sql produced invalid UTF-8")
 }
 
-/// 跳过单引号字符串字面量，处理 `''` 转义引号。
-///
-/// `start` 是第一个开始引号之后的位置（即字符串内容起始处）。
-/// 返回字符串结束后的下一个游标位置（即结束引号 `'` 之后）。
-/// 若字符串未闭合，则返回 `len`（字节末尾）。
-fn skip_string_literal(bytes: &[u8], start: usize, len: usize) -> usize {
-    let mut cursor = start;
-    loop {
-        let Some(relative_pos) = memchr::memchr(b'\'', &bytes[cursor..]) else {
-            // 未闭合字符串——跳到末尾
-            return len;
-        };
-        cursor += relative_pos + 1;
-        if cursor < len && bytes[cursor] == b'\'' {
-            // `''` 转义引号——继续扫描字符串内容
-            cursor += 1;
-        } else {
-            // 字符串正常结束
-            return cursor;
-        }
-    }
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'#') || !byte.is_ascii()
 }
 
 /// 跳过数字字面量（整数或浮点数）。

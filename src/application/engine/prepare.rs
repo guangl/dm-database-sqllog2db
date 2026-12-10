@@ -41,6 +41,42 @@ pub(super) fn resolve_input_files(
     Ok((log_files, is_stdin_pipe))
 }
 
+/// Reject output aliases before opening a truncating or appending writer.
+pub(super) fn check_output_identity(cfg: &Config, inputs: &[PathBuf]) -> Result<()> {
+    let Some(output) = cfg.exporter.output_file().map(Path::new) else {
+        return Ok(());
+    };
+    let metadata = match std::fs::metadata(output) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    let same_as_output = |input: &Path| -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let other = input.metadata()?;
+        Ok(metadata.dev() == other.dev() && metadata.ino() == other.ino())
+    };
+    #[cfg(windows)]
+    let same_as_output = {
+        let _ = metadata;
+        let handle = same_file::Handle::from_path(output)?;
+        move |input: &Path| same_file::Handle::from_path(input).map(|other| other == handle)
+    };
+    for input in inputs {
+        if same_as_output(input)? {
+            return Err(crate::error::ConfigError::InvalidValue {
+                field: "exporter.file".into(),
+                value: output.display().to_string(),
+                reason: format!("output refers to input file '{}'", input.display()),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// 在有事务级过滤器时执行预扫描并合并 trxid，返回合并后的 Config。
 /// `None` = 无需预扫描（无事务过滤器，或 stdin pipe 降级）；`Some` = 已合并 trxid 的新 Config。
 pub(super) fn merge_trxid_prescan(

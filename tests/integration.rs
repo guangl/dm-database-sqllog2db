@@ -3425,3 +3425,36 @@ level = "error"
         b"keep"
     );
 }
+
+#[test]
+fn regression_export_rejects_input_file_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.log");
+    write_test_log(&input, 2);
+    let original = std::fs::read(&input).unwrap();
+    let hard = dir.path().join("hard.csv");
+    std::fs::hard_link(&input, &hard).unwrap();
+    let outputs = vec![hard, input.clone()];
+    #[cfg(unix)]
+    let outputs = {
+        let mut outputs = outputs;
+        let link = dir.path().join("symbolic.csv");
+        std::os::unix::fs::symlink(&input, &link).unwrap();
+        outputs.push(link);
+        outputs
+    };
+    for output in outputs {
+        for parquet in [false, true] {
+            let mut cfg = make_run_config(&input, &output);
+            if parquet {
+                cfg.exporter.parquet = Some(ParquetExporterConfig {
+                    file: output.display().to_string(),
+                    ..Default::default()
+                });
+            }
+            let error = handle_run(&cfg, true, false, &Arc::default()).unwrap_err();
+            assert!(error.to_string().contains("input file"), "{error}");
+            assert_eq!(std::fs::read(&input).unwrap(), original);
+        }
+    }
+}
