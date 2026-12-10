@@ -254,3 +254,31 @@ fn apply_params(sql: &str, params: &[ParamValue], colon_style: bool) -> String {
     apply_params_into(sql, params, colon_style, &mut buf);
     String::from_utf8(buf).expect("apply_params produced invalid UTF-8")
 }
+
+#[test]
+fn regression_placeholder_style_and_sql_comments() {
+    let mut buffer = ParamBuffer::new();
+    let mut record = LogRecord::default();
+    cache_params(
+        &record,
+        "PARAMS(SEQNO, TYPE, DATA)={(0, DEC, 42)}",
+        &mut buffer,
+    );
+    record.tag = Some("SEL".into());
+    let tags = vec!["SEL".into()];
+    let mut scratch = Vec::new();
+    for (style, sql, expected) in [
+        (Some(false), "SELECT ?, :2 /* ? */", "SELECT 42, :2 /* ? */"),
+        (Some(true), "SELECT :1, ? -- :8", "SELECT 42, ? -- :8"),
+        (
+            None,
+            "SELECT /* :2 */ \"?\", -- ?\n ?",
+            "SELECT /* :2 */ \"?\", -- ?\n 42",
+        ),
+    ] {
+        assert_eq!(
+            compute_normalized(&record, sql, &mut buffer, &tags, style, &mut scratch),
+            Some(expected)
+        );
+    }
+}

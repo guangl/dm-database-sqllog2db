@@ -51,7 +51,7 @@ fn parse_one_entry(s: &str) -> Option<(ParamValue, &str)> {
     let value = value.trim_start();
 
     if value.starts_with('\'') {
-        let end = super::quoted_end(value.as_bytes())?;
+        let end = crate::domain::sql_text::quoted_end(value.as_bytes())?;
         let tail = value[end..].trim_start().strip_prefix(')')?;
         return Some((ParamValue::Quoted(value[..end].to_owned()), tail));
     }

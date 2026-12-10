@@ -327,3 +327,23 @@ fn test_nonempty_trxid_set_filters_correctly() {
         "trxid 不匹配时应被过滤"
     );
 }
+
+#[test]
+fn regression_end_ts_includes_entire_final_second() {
+    let include = IncludeFilters {
+        start_ts: Some("2025-01-15 10:30:28".into()),
+        end_ts: Some("2025-01-15 10:30:28".into()),
+        ..Default::default()
+    };
+    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let mut record = make_record("u", "ip", "tx", None);
+    for (time, accepted) in [
+        ("27.999", false),
+        ("28.000", true),
+        ("28.999", true),
+        ("29.000", false),
+    ] {
+        record.ts = format!("2025-01-15 10:30:{time}");
+        assert_eq!(proc.process_with_meta(&record), accepted);
+    }
+}

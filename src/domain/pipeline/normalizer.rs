@@ -109,7 +109,8 @@ pub fn compute_normalized<'a>(
     let params = buffer
         .get(record.sess_id.as_str())?
         .get(record.statement.as_str())?;
-    let (placeholder_count, detected_colon) = count_placeholders(pm_sql);
+    let (placeholder_count, detected_colon) =
+        placeholders::count_for_style(pm_sql, placeholder_override);
     if placeholder_count == 0 {
         return None;
     }
@@ -133,19 +134,6 @@ pub fn compute_normalized<'a>(
         scratch,
     );
     Some(std::str::from_utf8(scratch).expect("apply_params_into produced invalid UTF-8"))
-}
-
-/// End offset of a single-quoted literal. Both bound values and SQL text use
-/// doubled quotes to escape a quote. The slice starts at the opening quote.
-fn quoted_end(bytes: &[u8]) -> Option<usize> {
-    let mut pos = 1;
-    loop {
-        pos += memchr::memchr(b'\'', &bytes[pos..])? + 1;
-        if bytes.get(pos) != Some(&b'\'') {
-            return Some(pos);
-        }
-        pos += 1;
-    }
 }
 
 #[cfg(test)]

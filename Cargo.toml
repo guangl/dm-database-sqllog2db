@@ -62,6 +62,9 @@ arrow-schema = "60.0.0"
 parquet = { version = "60.0.0", default-features = false, features = ["arrow", "zstd", "snap"] }
 
 
+[target.'cfg(windows)'.dependencies]
+same-file = "1.0"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

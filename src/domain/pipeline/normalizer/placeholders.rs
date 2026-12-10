@@ -1,16 +1,15 @@
-//! Locate and substitute placeholders outside single-quoted SQL literals.
+//! Locate and substitute placeholders outside quoted SQL tokens and comments.
 
 use std::ops::Range;
 
-use super::{ParamValue, quoted_end};
+use super::ParamValue;
+use crate::domain::sql_text::{comment_end, quoted_end};
 
 enum Placeholder {
     Question,
     Numbered(usize),
 }
 
-/// When a marker is selected, memchr only searches for that byte and a quote.
-/// With no marker, both placeholder styles participate in auto-detection.
 fn placeholders(
     sql: &[u8],
     marker: Option<u8>,
@@ -18,20 +17,20 @@ fn placeholders(
     let mut pos = 0;
     std::iter::from_fn(move || {
         loop {
-            let remaining = &sql[pos..];
-            let offset = match marker {
-                Some(byte) => memchr::memchr2(b'\'', byte, remaining),
-                None => memchr::memchr3(b'\'', b'?', b':', remaining),
-            }?;
-            let start = pos + offset;
-            pos = start + 1;
-            match sql[start] {
-                b'\'' => {
-                    let literal = &sql[start..];
-                    pos = start + quoted_end(literal).unwrap_or(literal.len());
+            let start = pos;
+            let &byte = sql.get(pos)?;
+            pos += 1;
+            match byte {
+                b'\'' | b'"' => {
+                    pos = start + quoted_end(&sql[start..]).unwrap_or(sql.len() - start);
                 }
-                b'?' => return Some((start..pos, Placeholder::Question)),
-                b':' => {
+                b'-' | b'/' => {
+                    if let Some(length) = comment_end(&sql[start..]) {
+                        pos = start + length;
+                    }
+                }
+                b'?' if marker != Some(b':') => return Some((start..pos, Placeholder::Question)),
+                b':' if marker != Some(b'?') => {
                     let mut ordinal = 0usize;
                     while let Some(&digit @ b'0'..=b'9') = sql.get(pos) {
                         ordinal = ordinal
@@ -43,21 +42,26 @@ fn placeholders(
                         return Some((start..pos, Placeholder::Numbered(ordinal)));
                     }
                 }
-                _ => unreachable!(),
+                _ => {}
             }
         }
     })
 }
 
-/// Count positional slots outside single-quoted SQL literals. If the SQL
+/// Count positional slots outside quoted SQL tokens and comments. If the SQL
 /// contains a positive `:N`, its highest ordinal determines the slot count.
 /// Otherwise the count is the number of question marks.
 #[inline]
 #[must_use]
 pub fn count_placeholders(sql: &str) -> (usize, bool) {
+    count_for_style(sql, None)
+}
+
+pub(super) fn count_for_style(sql: &str, style: Option<bool>) -> (usize, bool) {
+    let marker = style.map(|colon| if colon { b':' } else { b'?' });
     let mut questions = 0;
     let mut highest_ordinal = 0;
-    for (_, placeholder) in placeholders(sql.as_bytes(), None) {
+    for (_, placeholder) in placeholders(sql.as_bytes(), marker) {
         match placeholder {
             Placeholder::Question => questions += 1,
             Placeholder::Numbered(ordinal) => highest_ordinal = highest_ordinal.max(ordinal),
