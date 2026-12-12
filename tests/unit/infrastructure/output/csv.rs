@@ -739,3 +739,41 @@ fn default_and_projected_rows_preserve_column_values_and_sql_quoting() {
         b"\"SELECT \"\"x\"\", 1\",\"SELECT \"\"x\"\", ?\",\"SELECT \"\"x\"\", 1\"\n",
     );
 }
+
+#[test]
+fn append_accepts_crlf_header_with_filtered_and_repeated_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("append.csv");
+    std::fs::write(&path, b"sql,ep,sql\r\n").unwrap();
+    let mut exporter = CsvExporter::with_projection(
+        &crate::config::CsvExporterConfig {
+            file: path.to_string_lossy().into_owned(),
+            append: true,
+            include_performance_metrics: false,
+            ..Default::default()
+        },
+        Projection::new(
+            vec![
+                OutputField::ExecTimeUs,
+                OutputField::Sql,
+                OutputField::Ep,
+                OutputField::NormalizedSql,
+                OutputField::Sql,
+            ],
+            false,
+        ),
+    );
+    exporter.initialize().unwrap();
+    exporter
+        .export(&LogRecord {
+            ep: 3,
+            sql: "SELECT 1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    exporter.finalize().unwrap();
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        b"sql,ep,sql\r\n\"SELECT 1\",3,\"SELECT 1\"\n"
+    );
+}

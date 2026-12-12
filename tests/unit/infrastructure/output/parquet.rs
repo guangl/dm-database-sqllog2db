@@ -196,3 +196,30 @@ fn default_schema_keeps_column_types_and_optional_metrics() {
         assert_eq!(column.iter().collect::<Vec<_>>(), [None, second], "{name}");
     }
 }
+
+#[test]
+fn arrow_batch_resets_builders_and_limits_after_each_drain() {
+    let mut batch = super::ArrowBatch::new(&[OutputField::Sql, OutputField::Ep], 2);
+    assert!(batch.take().unwrap().is_none());
+    let mut record = sample_record();
+    batch.append(&record, None);
+    assert!(!batch.is_full());
+    batch.append(&record, None);
+    assert!(batch.is_full());
+    let first = batch.take().unwrap().unwrap();
+    assert_eq!(first.num_rows(), 2);
+    assert!(!batch.is_full());
+    assert_eq!(batch.bytes, 0);
+
+    record.sql = "SELECT 2".into();
+    batch.append(&record, None);
+    let next = batch.take().unwrap().unwrap();
+    assert_eq!(next.num_rows(), 1);
+    let values = next
+        .column(0)
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(values.value(0), "SELECT 2");
+    assert!(batch.take().unwrap().is_none());
+}

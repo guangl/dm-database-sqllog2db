@@ -1,8 +1,17 @@
 use serde::Deserialize;
 
-// Keep the config names, the public mask bits and the default column order aligned.
+/// Logical column types. The encoders choose their physical representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldKind {
+    Text,
+    OptionalText,
+    ExecutionPoint,
+    Metric,
+}
+
+// Each entry determines the config name, mask bit, order and column type.
 macro_rules! output_fields {
-    ($($field:ident => $name:literal),+ $(,)?) => {
+    ($($field:ident => $name:literal: $kind:ident),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub(crate) enum OutputField {
             $($field),+
@@ -10,6 +19,18 @@ macro_rules! output_fields {
 
         impl OutputField {
             pub(crate) const ALL: &'static [Self] = &[$(Self::$field),+];
+
+            pub(crate) fn kind(self) -> FieldKind {
+                match self {
+                    $(Self::$field => FieldKind::$kind),+
+                }
+            }
+
+            // Keep each field constant so the CSV encoder can specialize its default row.
+            #[inline]
+            pub(crate) fn visit_default(mut visit: impl FnMut(Self)) {
+                $(visit(Self::$field);)+
+            }
         }
 
         /// CSV 和 Parquet 可用的导出字段，按默认列顺序排列。
@@ -18,22 +39,22 @@ macro_rules! output_fields {
 }
 
 output_fields! {
-    Timestamp => "ts",
-    Ep => "ep",
-    SessionId => "sess_id",
-    ThreadId => "thrd_id",
-    Username => "username",
-    TransactionId => "trx_id",
-    Statement => "statement",
-    AppName => "appname",
-    ClientIp => "client_ip",
-    Tag => "tag",
-    Sql => "sql",
-    ExecTimeMs => "exec_time_ms",
-    RowCount => "row_count",
-    ExecId => "exec_id",
-    NormalizedSql => "normalized_sql",
-    ExecTimeUs => "exec_time_us",
+    Timestamp => "ts": Text,
+    Ep => "ep": ExecutionPoint,
+    SessionId => "sess_id": Text,
+    ThreadId => "thrd_id": Text,
+    Username => "username": Text,
+    TransactionId => "trx_id": Text,
+    Statement => "statement": Text,
+    AppName => "appname": Text,
+    ClientIp => "client_ip": Text,
+    Tag => "tag": OptionalText,
+    Sql => "sql": Text,
+    ExecTimeMs => "exec_time_ms": Metric,
+    RowCount => "row_count": Metric,
+    ExecId => "exec_id": Metric,
+    NormalizedSql => "normalized_sql": OptionalText,
+    ExecTimeUs => "exec_time_us": Metric,
 }
 
 impl OutputField {
@@ -43,13 +64,6 @@ impl OutputField {
 
     fn from_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|field| field.name() == name)
-    }
-
-    pub(crate) fn is_metric(self) -> bool {
-        matches!(
-            self,
-            Self::ExecTimeMs | Self::RowCount | Self::ExecId | Self::ExecTimeUs
-        )
     }
 }
 

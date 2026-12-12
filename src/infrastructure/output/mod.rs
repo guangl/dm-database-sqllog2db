@@ -14,8 +14,10 @@ pub(crate) use csv::CsvExporter;
 pub(crate) use manager::ExporterManager;
 pub(crate) use parquet::ParquetExporter;
 
-use crate::error::Result;
+use crate::error::{Error, ExportError, Result};
+use crate::infrastructure::io_diagnostic;
 use crate::model::LogRecord;
+use std::path::Path;
 
 /// 所有导出器必须实现的接口
 pub trait Exporter {
@@ -119,8 +121,29 @@ pub(crate) fn strip_ip_prefix(ip: &str) -> &str {
     }
 }
 
+fn write_error(path: &Path, reason: impl Into<String>) -> Error {
+    Error::Export(ExportError::WriteFailed {
+        path: path.to_path_buf(),
+        reason: reason.into(),
+    })
+}
+
+fn write_failure(
+    path: &Path,
+    operation: &str,
+    source: &(dyn std::error::Error + 'static),
+) -> Error {
+    write_error(
+        path,
+        format!(
+            "{operation} failed: {}",
+            io_diagnostic::describe_source(source)
+        ),
+    )
+}
+
 /// 确保输出文件的父目录存在
-pub(crate) fn ensure_parent_dir(path: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn ensure_parent_dir(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.exists()) {
         std::fs::create_dir_all(parent)?;
     }

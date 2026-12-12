@@ -50,6 +50,39 @@ pub(crate) fn configured_files(cfg: &Config) -> Result<Vec<PathBuf>> {
     Ok(files.finish(cfg))
 }
 
+/// Reject output aliases before opening a truncating or appending writer.
+pub(crate) fn check_output_identity(output: &Path, inputs: &[PathBuf]) -> Result<()> {
+    let metadata = match std::fs::metadata(output) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    let same_as_output = |input: &Path| -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let other = input.metadata()?;
+        Ok(metadata.dev() == other.dev() && metadata.ino() == other.ino())
+    };
+    #[cfg(windows)]
+    let same_as_output = {
+        let _ = metadata;
+        let handle = same_file::Handle::from_path(output)?;
+        move |input: &Path| same_file::Handle::from_path(input).map(|other| other == handle)
+    };
+    for input in inputs {
+        if same_as_output(input)? {
+            return Err(crate::error::ConfigError::InvalidValue {
+                field: "exporter.file".into(),
+                value: output.display().to_string(),
+                reason: format!("output refers to input file '{}'", input.display()),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// 展开单条 input（文件/目录/glob 模式）为日志文件列表
 fn expand_single(input: &str) -> Result<Vec<PathBuf>> {
     // Glob 模式检测

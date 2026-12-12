@@ -78,7 +78,6 @@ fn test_parse_log_level_all() {
 
 #[test]
 fn test_parse_log_level_uppercase() {
-    // parse_log_level lowercases, so uppercase should also work
     assert!(parse_log_level("INFO").is_ok());
     assert!(parse_log_level("DEBUG").is_ok());
 }
@@ -87,4 +86,5 @@ fn test_parse_log_level_uppercase() {
 fn test_parse_log_level_invalid() {
     assert!(parse_log_level("verbose").is_err());
     assert!(parse_log_level("").is_err());
+    assert!(parse_log_level("off").is_err());
 }

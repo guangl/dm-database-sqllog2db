@@ -115,3 +115,37 @@ fn test_strip_ip_prefix_colon_non_ffff() {
     // Starts with ':' but not the exact ffff prefix
     assert_eq!(strip_ip_prefix("::1"), "::1");
 }
+
+#[test]
+fn normalization_requires_both_parameter_replacement_and_a_projected_column() {
+    use crate::config::{Config, ExporterConfig};
+    use crate::pipeline::{NormalizeConfig, OutputConfig};
+
+    for csv in [true, false] {
+        let mut config = Config {
+            exporter: ExporterConfig {
+                csv: csv.then(Default::default),
+                parquet: (!csv).then(Default::default),
+            },
+            ..Config::default()
+        };
+        let exporter = ExporterManager::from_config(&config).unwrap();
+        assert_eq!(exporter.is_csv(), csv);
+        assert!(!exporter.includes_normalized_sql());
+
+        config.replace_parameters = Some(NormalizeConfig::default());
+        for (fields, expected) in [
+            (None, true),
+            (Some(vec![]), true),
+            (Some(vec!["sql".to_owned()]), false),
+            (
+                Some(vec!["normalized_sql".to_owned(), "sql".to_owned()]),
+                true,
+            ),
+        ] {
+            config.output = Some(OutputConfig { fields });
+            let exporter = ExporterManager::from_config(&config).unwrap();
+            assert_eq!(exporter.includes_normalized_sql(), expected);
+        }
+    }
+}

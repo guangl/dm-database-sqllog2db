@@ -1,21 +1,9 @@
-//! Stats 子命令入口：合并 CLI 与配置选项后委托 `crate::stats::run_stats`。
+//! Stats 子命令入口，合并 CLI 与配置中的统计选项。
 
 use crate::config::Config;
 use crate::domain::time_range::TimeRange;
 use crate::error::Result;
-use crate::stats::config::RankBy;
-
-fn merge_stats_options(
-    cfg: &Config,
-    cli_top: Option<u32>,
-    cli_from: Option<String>,
-    cli_to: Option<String>,
-) -> (u32, Option<String>, Option<String>) {
-    let effective_top: u32 = cli_top.or(cfg.stats.top).unwrap_or(20);
-    let effective_from: Option<String> = cli_from.or_else(|| cfg.stats.from.clone());
-    let effective_to: Option<String> = cli_to.or_else(|| cfg.stats.to.clone());
-    (effective_top, effective_from, effective_to)
-}
+use crate::stats::config::{RankBy, ReportOptions};
 
 /// Handle the `stats` subcommand.
 ///
@@ -43,21 +31,19 @@ pub(super) fn handle_stats_with_detail(
     rank_by: RankBy,
     min_calls: u64,
 ) -> Result<()> {
-    let (effective_top, effective_from, effective_to) =
-        merge_stats_options(cfg, top, range.from, range.to);
-
-    let mut merged_cfg = cfg.clone();
-    merged_cfg.stats.top = Some(effective_top);
-    merged_cfg.stats.from = effective_from;
-    merged_cfg.stats.to = effective_to;
-
+    let stats = cfg.stats.with_overrides(top, range);
     log::info!(
-        "stats: top={effective_top} from={:?} to={:?}",
-        merged_cfg.stats.from,
-        merged_cfg.stats.to
+        "stats: top={} from={:?} to={:?}",
+        stats.top_n(),
+        stats.from,
+        stats.to
     );
-
-    crate::stats::run_stats_with_detail(&merged_cfg, effective_top, verbose, rank_by, min_calls)
+    let options = ReportOptions {
+        verbose,
+        rank_by,
+        min_calls,
+    };
+    crate::stats::run_stats_with_detail(cfg, stats, options)
 }
 
 #[cfg(test)]

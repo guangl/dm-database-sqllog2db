@@ -1,4 +1,5 @@
-//! CLI arguments, command dispatch, configuration setup and presentation.
+//! CLI arguments, command dispatch and process exit codes.
+mod export;
 mod runtime;
 
 pub mod completion;
@@ -7,137 +8,62 @@ pub mod opts;
 pub mod stats;
 pub mod validate;
 
-use crate::cli::{
-    self as cli,
-    runtime::{
-        format_error_output, format_validate_error, init_config_logging, init_simple_logging,
-    },
-};
-use crate::error::{Error, ErrorStats, Result};
-use crate::{config::Config, engine, preflight};
-use log::info;
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use self::opts::{Cli, Commands};
+use self::runtime::{Verbosity, format_error_output, format_validate_error};
+use crate::config::Config;
+use crate::error::{Error, Result};
+use clap::{CommandFactory, Parser};
+use log::LevelFilter;
 
 const EXIT_PARTIAL: i32 = 1;
 const EXIT_FATAL: i32 = 2;
 const EXIT_INTERRUPTED: i32 = 130;
 
-enum CommandOutcome {
-    Finished(i32),
-    Exported(ErrorStats),
-}
-
 /// Execute the CLI and return its process exit code.
 #[must_use]
 pub fn run() -> i32 {
-    match dispatch() {
-        Ok(CommandOutcome::Exported(stats)) => {
-            if stats.has_fatal() {
-                return EXIT_FATAL;
-            }
-            if stats.has_errors() {
-                return EXIT_PARTIAL;
-            }
-            // EXIT_CLEAN (0) is default
-        }
-        Ok(CommandOutcome::Finished(code)) => return code,
-        Err(e) => {
-            if matches!(e, Error::Interrupted) {
-                return EXIT_INTERRUPTED;
-            }
-            crate::logging::report_error(format_args!("{}", format_error_output(&e)));
-            return EXIT_FATAL;
-        }
-    }
-    0
+    finish(dispatch(Cli::parse()))
 }
 
-fn dispatch() -> Result<CommandOutcome> {
-    use clap::{CommandFactory, Parser};
-
-    let cli = cli::opts::Cli::parse();
-    let needs_simple_logging = !matches!(
-        &cli.command,
-        Some(cli::opts::Commands::Run { .. } | cli::opts::Commands::Stats { .. })
-    );
-    if needs_simple_logging {
-        let level = if matches!(cli.command, Some(cli::opts::Commands::Init { .. }))
-            && !cli.quiet
-            && !cli.verbose
-        {
-            log::LevelFilter::Info
-        } else {
-            runtime::console_level(cli.quiet, cli.verbose)
-        };
-        init_simple_logging(level);
+fn finish(outcome: Result<i32>) -> i32 {
+    match outcome {
+        Ok(code) => code,
+        Err(Error::Interrupted) => EXIT_INTERRUPTED,
+        Err(error) => {
+            crate::logging::report_error(format_args!("{}", format_error_output(&error)));
+            EXIT_FATAL
+        }
     }
+}
 
+fn dispatch(cli: Cli) -> Result<i32> {
+    let verbosity = Verbosity::from_cli(&cli);
     match cli.command {
-        Some(cli::opts::Commands::Init {
+        Some(Commands::Init {
             output,
             force,
             interactive,
         }) => {
+            verbosity.init_console(LevelFilter::Info);
             if interactive {
-                cli::init::handle_init_interactive(&output, force)?;
+                init::handle_init_interactive(&output, force)?;
             } else {
-                cli::init::handle_init(&output, force)?;
+                init::handle_init(&output, force)?;
             }
-            Ok(CommandOutcome::Finished(0))
         }
-        Some(cli::opts::Commands::Run { source, output }) => {
-            let (mut cfg, range) = runtime::load_source(source)?;
-            if let Some(output) = output {
-                runtime::apply_output(&mut cfg, &output)?;
-            }
-            crate::domain::time_range::validate_bounds(
-                range.from.as_deref(),
-                range.to.as_deref(),
-                "--from",
-                "--to",
-            )?;
-            cfg.validate()?;
-
-            init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
-            info!("Application started");
-            info!("Configuration validation passed");
-
-            let started = std::time::Instant::now();
-            let pf = preflight::check(&cfg);
-            if pf.print_and_check() {
-                return Ok(CommandOutcome::Finished(EXIT_FATAL));
-            }
-
-            let interrupted = Arc::new(AtomicBool::new(false));
-            let interrupted_flag = Arc::clone(&interrupted);
-            ctrlc::set_handler(move || {
-                interrupted_flag.store(true, Ordering::Release);
-            })
-            .ok();
-
-            let stats = engine::run_with_files(
-                &cfg,
-                cli.quiet,
-                cli.verbose,
-                &interrupted,
-                range,
-                pf.files,
-                started,
-            )?;
-            Ok(CommandOutcome::Exported(stats))
+        Some(Commands::Run { source, output }) => {
+            return export::execute(source, output, verbosity);
         }
-        Some(cli::opts::Commands::Validate { config }) => {
-            let cfg = Config::from_file(Path::new(&config))?;
+        Some(Commands::Validate { config }) => {
+            verbosity.init_console(LevelFilter::Warn);
+            let cfg = Config::from_file(config)?;
             if let Err(e) = cfg.validate() {
                 eprintln!("{}", format_validate_error(&e));
-                return Ok(CommandOutcome::Finished(EXIT_FATAL));
+                return Ok(EXIT_FATAL);
             }
-            cli::validate::handle_validate(&cfg);
-            Ok(CommandOutcome::Finished(0))
+            validate::handle_validate(&cfg);
         }
-        Some(cli::opts::Commands::Stats {
+        Some(Commands::Stats {
             source,
             top,
             rank_by,
@@ -145,22 +71,22 @@ fn dispatch() -> Result<CommandOutcome> {
         }) => {
             let (mut cfg, range) = runtime::load_source(source)?;
             cfg.validate_for_stats()?;
-            init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
-            cli::stats::handle_stats_with_detail(
+            verbosity.init_logging(&mut cfg)?;
+            stats::handle_stats_with_detail(
                 &cfg,
                 top,
                 range,
-                cli.verbose,
+                verbosity == Verbosity::Verbose,
                 rank_by,
                 min_calls,
             )?;
-            Ok(CommandOutcome::Finished(0))
         }
         None => {
-            cli::opts::Cli::command().print_help().ok();
-            Ok(CommandOutcome::Finished(0))
+            verbosity.init_console(LevelFilter::Warn);
+            let _ = Cli::command().print_help();
         }
     }
+    Ok(0)
 }
 
 #[cfg(test)]

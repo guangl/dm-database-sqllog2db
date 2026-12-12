@@ -1,6 +1,6 @@
 //! Run 收尾输出：终端运行摘要与解析错误日志文件写出。
 
-use crate::error::ErrorStats;
+use crate::error::{ErrorKind, ErrorStats};
 use crate::infrastructure::io_diagnostic;
 use std::io::Write;
 use std::path::PathBuf;
@@ -27,78 +27,55 @@ pub(super) fn print_run_summary(
         processed_files,
     } = *summary;
     let total_records = run_stats.records_exported;
-    if !quiet {
-        if verbose && !processed_files.is_empty() {
-            for (path, count) in processed_files {
-                eprintln!("Processed: {} — {} records", path.display(), count);
-            }
+    if quiet {
+        return;
+    }
+    if verbose && !processed_files.is_empty() {
+        for (path, count) in processed_files {
+            eprintln!("Processed: {} — {} records", path.display(), count);
         }
+    }
+    eprintln!(
+        "\n✓ SQL Log Export Task Completed in {elapsed:.2}s — {total_records} records → {output_file}",
+    );
+    if run_stats.has_errors() {
         eprintln!(
-            "\n✓ SQL Log Export Task Completed in {elapsed:.2}s — {total_records} records → {output_file}",
+            "  Errors: {} total ({} parse, {} export)",
+            run_stats.total_errors, run_stats.parse_errors, run_stats.export_errors
         );
-        if run_stats.has_errors() {
-            eprintln!(
-                "  Errors: {} total ({} parse, {} export)",
-                run_stats.total_errors, run_stats.parse_errors, run_stats.export_errors
-            );
-            if let Some(path) = error_file {
-                eprintln!("  Error log: {path}");
-            }
+        if let Some(path) = error_file {
+            eprintln!("  Error log: {path}");
         }
-        if verbose && run_stats.has_errors() {
-            eprintln!(
-                "  errors by type: encoding={}, field_missing={}, parse_failed={}",
-                run_stats
-                    .by_type
-                    .get(&crate::error::ErrorKind::EncodingError)
-                    .copied()
-                    .unwrap_or(0),
-                run_stats
-                    .by_type
-                    .get(&crate::error::ErrorKind::FieldMissing)
-                    .copied()
-                    .unwrap_or(0),
-                run_stats
-                    .by_type
-                    .get(&crate::error::ErrorKind::ParseFailed)
-                    .copied()
-                    .unwrap_or(0),
-            );
-        }
-        if run_stats.filtered_out > 0 {
-            let total_read = total_records as u64 + run_stats.filtered_out;
-            // 整数千分数运算避免 u64 → f64 有损转换；显示一位小数百分比。
-            let permille = run_stats
-                .filtered_out
-                .saturating_mul(1000)
-                .checked_div(total_read)
-                .unwrap_or(0);
-            eprintln!(
-                "  filtered: {} records ({}.{}% of {} total)",
-                run_stats.filtered_out,
-                permille / 10,
-                permille % 10,
-                total_read
-            );
-        }
-        if run_stats
-            .by_type
-            .get(&crate::error::ErrorKind::EncodingError)
-            .copied()
-            .unwrap_or(0)
-            > 0
-        {
-            eprintln!("  hint: 多行 encoding_error — 建议检查文件编码是否为 GBK/GB18030");
-        }
-        if run_stats
-            .by_type
-            .get(&crate::error::ErrorKind::FieldMissing)
-            .copied()
-            .unwrap_or(0)
-            > 0
-        {
-            eprintln!("  hint: 多行 field_missing — 建议确认日志格式与 DM SQL log 格式一致");
-        }
+    }
+    if verbose && run_stats.has_errors() {
+        eprintln!(
+            "  errors by type: encoding={}, field_missing={}, parse_failed={}",
+            run_stats.count(ErrorKind::EncodingError),
+            run_stats.count(ErrorKind::FieldMissing),
+            run_stats.count(ErrorKind::ParseFailed),
+        );
+    }
+    if run_stats.filtered_out > 0 {
+        let total_read = total_records as u64 + run_stats.filtered_out;
+        // 整数千分数运算避免 u64 → f64 有损转换；显示一位小数百分比。
+        let permille = run_stats
+            .filtered_out
+            .saturating_mul(1000)
+            .checked_div(total_read)
+            .unwrap_or(0);
+        eprintln!(
+            "  filtered: {} records ({}.{}% of {} total)",
+            run_stats.filtered_out,
+            permille / 10,
+            permille % 10,
+            total_read
+        );
+    }
+    if run_stats.count(ErrorKind::EncodingError) > 0 {
+        eprintln!("  hint: 多行 encoding_error — 建议检查文件编码是否为 GBK/GB18030");
+    }
+    if run_stats.count(ErrorKind::FieldMissing) > 0 {
+        eprintln!("  hint: 多行 field_missing — 建议确认日志格式与 DM SQL log 格式一致");
     }
 }
 
@@ -142,7 +119,8 @@ fn write_error_records(path: &str, stats: &ErrorStats) -> std::io::Result<()> {
     if truncated {
         writeln!(
             writer,
-            "[truncated; showing first 10000 of {} total parse errors]",
+            "[truncated; showing first {} of {} total parse errors]",
+            ErrorStats::MAX_PARSE_RECORDS,
             stats.parse_errors
         )?;
     }
