@@ -796,9 +796,13 @@ fn output_checks_propagate_bad_paths_and_prescan_skips_missing_files() {
     assert!(merged.filter.unwrap().include.trxids.unwrap().is_empty());
     cfg.exporter.csv.as_mut().unwrap().file = dir.path().display().to_string();
     super::prepare::check_output_identity(&cfg, &[]).unwrap();
-    std::fs::write(&path, "source").unwrap();
-    cfg.exporter.csv.as_mut().unwrap().file = path.join("child").display().to_string();
-    assert!(super::prepare::check_output_identity(&cfg, &[]).is_err());
+    // Windows can report a child of a regular file as NotFound. An interior
+    // NUL makes the metadata query fail on both Windows and Unix.
+    cfg.exporter.csv.as_mut().unwrap().file = "invalid\0output.csv".into();
+    assert!(matches!(
+        super::prepare::check_output_identity(&cfg, &[]),
+        Err(crate::error::Error::Io(_))
+    ));
 }
 
 #[test]
