@@ -52,9 +52,13 @@ impl FilterProcessor {
         (!self.prescanned && !self.transactions.is_empty()).then_some(&self.transactions)
     }
 
-    /// Replace record-level conditions with the selected IDs. An empty result rejects all rows.
+    /// Store only vetoes for exclude-only scans. Otherwise store the selected IDs.
     pub(crate) fn apply_prescan(&mut self, matches: TransactionMatches) {
-        self.trxids = Some(matches.finish(self.trxids.take()));
+        self.trxids = Some(if self.transactions.exclude_only() {
+            matches.excluded
+        } else {
+            matches.finish(self.trxids.take())
+        });
         self.prescanned = true;
     }
 }
@@ -69,9 +73,11 @@ impl LogProcessor for FilterProcessor {
             if record.trxid.is_empty() {
                 return !self.transactions.is_empty() && self.transactions.accepts(record);
             }
-            self.trxids
+            let found = self
+                .trxids
                 .as_ref()
-                .is_some_and(|ids| ids.contains(&record.trxid))
+                .is_some_and(|ids| ids.contains(&record.trxid));
+            found != self.transactions.exclude_only()
         } else {
             self.transactions.accepts(record)
                 && self

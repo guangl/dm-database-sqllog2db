@@ -10,6 +10,7 @@ use crate::pipeline::{FiltersFeature, Pipeline};
 use log::info;
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Only an export with distinct input and output files may open the writer.
 pub(super) struct ExportPlan<'a> {
@@ -36,7 +37,7 @@ impl<'a> ExportPlan<'a> {
         )?;
         let output_file = cfg.exporter.output_file().ok_or(ConfigError::NoExporters)?;
         check_output_identity(cfg, &files)?;
-        let pipeline = prepare_pipeline(cfg.filter.as_ref(), &files, range);
+        let pipeline = prepare_pipeline(cfg.filter.as_ref(), &files, range, interrupted)?;
         Ok(Self {
             output_file,
             files,
@@ -78,16 +79,23 @@ pub(super) fn spool_input(
     let mut spool = tempfile::NamedTempFile::new()?;
 
     let mut buffer = [0; 8192];
+    let mut has_data = false;
     loop {
         if interrupted.load(std::sync::atomic::Ordering::Acquire) {
             return Err(crate::error::Error::Interrupted);
         }
         match input.read(&mut buffer) {
             Ok(0) => break,
-            Ok(n) => spool.write_all(&buffer[..n])?,
+            Ok(n) => {
+                has_data |= buffer[..n].iter().any(|byte| !byte.is_ascii_whitespace());
+                spool.write_all(&buffer[..n])?;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e.into()),
         }
+    }
+    if !has_data {
+        spool.as_file().set_len(0)?;
     }
     Ok(spool)
 }
@@ -97,30 +105,33 @@ pub(super) fn prepare_pipeline(
     feature: Option<&FiltersFeature>,
     files: &[PathBuf],
     range: TimeRange,
-) -> Pipeline {
+    interrupted: &AtomicBool,
+) -> Result<Pipeline> {
     let mut pipeline = Pipeline::new();
     if let Some(mut processor) = feature.and_then(FilterProcessor::compile) {
         if let Some(filters) = processor.transaction_filters() {
-            processor.apply_prescan(scan_transactions(files, filters));
+            processor.apply_prescan(scan_transactions(files, filters, interrupted)?);
         }
         pipeline.add(Box::new(processor));
     }
     if range.from.is_some() || range.to.is_some() {
         pipeline.add(Box::new(range));
     }
-    pipeline
+    Ok(pipeline)
 }
 
 pub(super) fn scan_transactions(
     log_files: &[PathBuf],
     filters: &TransactionFilters,
-) -> TransactionMatches {
+    interrupted: &AtomicBool,
+) -> Result<TransactionMatches> {
     info!(
         "Pre-scanning {} files for transaction-level filters...",
         log_files.len()
     );
     let mut matches = TransactionMatches::default();
     for path in log_files {
+        check_interrupted(interrupted)?;
         let records = match open_log_file(path) {
             Ok(records) => records,
             Err(e) => {
@@ -133,6 +144,7 @@ pub(super) fn scan_transactions(
             }
         };
         for result in records {
+            check_interrupted(interrupted)?;
             match result {
                 Ok(record) => matches.observe(filters, record),
                 Err(e) => log::log!(
@@ -143,5 +155,12 @@ pub(super) fn scan_transactions(
             }
         }
     }
-    matches
+    Ok(matches)
+}
+
+pub(super) fn check_interrupted(interrupted: &AtomicBool) -> Result<()> {
+    if interrupted.load(Ordering::Acquire) {
+        return Err(crate::error::Error::Interrupted);
+    }
+    Ok(())
 }

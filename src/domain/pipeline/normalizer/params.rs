@@ -40,12 +40,13 @@ pub fn parse_params(body: &str) -> Option<Vec<ParamValue>> {
         }
     }
 
-    // Validate dense zero-based slots without allocating by an untrusted index.
+    // Validate dense zero- or one-based slots without allocating by an untrusted index.
     params.sort_unstable_by_key(|(sequence, _)| *sequence);
+    let base = usize::from(params.first().is_some_and(|(seq, _)| *seq == 1));
     params
         .into_iter()
         .enumerate()
-        .map(|(index, (sequence, value))| (sequence == index).then_some(value))
+        .map(|(index, (sequence, value))| (sequence == index + base).then_some(value))
         .collect()
 }
 

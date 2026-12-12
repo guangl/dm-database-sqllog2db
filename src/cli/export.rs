@@ -14,7 +14,7 @@ pub(super) fn execute(
     output: Option<String>,
     verbosity: Verbosity,
 ) -> Result<i32> {
-    let (mut cfg, range) = runtime::load_source(source)?;
+    let (mut cfg, range, config_path) = runtime::load_source(source)?;
     if let Some(output) = output {
         runtime::apply_output(&mut cfg, &output)?;
     }
@@ -26,8 +26,19 @@ pub(super) fn execute(
     )?;
     cfg.validate()?;
     let started = Instant::now();
+    if let Some(error) = &cfg.error {
+        crate::input::check_destination("error.file", error.file.as_ref(), config_path.as_ref())?;
+    }
+    let output = cfg
+        .exporter
+        .output_file()
+        .ok_or(crate::error::ConfigError::NoExporters)?;
+    crate::input::check_destination("exporter.file", output.as_ref(), config_path.as_ref())?;
     let inputs = preflight::check(&cfg);
     engine::check_logging_identity(&cfg, &inputs.files, true)?;
+    if let Some(log) = cfg.logging.as_ref().and_then(|log| log.file.as_deref()) {
+        crate::input::check_destination("logging.file", log.as_ref(), config_path.as_ref())?;
+    }
     verbosity.init_logging(&mut cfg)?;
     log::info!("Application started");
     log::info!("Configuration validation passed");

@@ -29,14 +29,15 @@ fn test_slow_sql_top_n_limit() {
 }
 
 #[test]
-fn test_slow_sql_includes_zero_and_negative_elapsed() {
+fn test_slow_sql_includes_zero_but_skips_negative_elapsed() {
     let mut acc = StatsAccumulator::new(5, None, None);
     acc.update(&make_record("SELECT A", 0.0, "2025-01-01"));
     acc.update(&make_record("SELECT B", -1.0, "2025-01-02"));
     acc.update(&make_record("SELECT C", 5.0, "2025-01-03"));
 
     let (slow, _) = acc.into_results();
-    assert_eq!(slow.len(), 3, "all 3 records should be included (D-12)");
+    assert_eq!(slow.len(), 2);
+    assert_eq!(slow[1].elapsed_ms, 0);
 }
 
 #[test]

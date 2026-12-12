@@ -137,3 +137,16 @@ fn one_approximation_notice_covers_both_default_rankings() {
     assert!(report.contains("P95 SQL (top 1)"));
     assert_eq!(report.matches("使用近似 P95").count(), 1);
 }
+
+#[test]
+fn zero_top_is_a_config_error_even_at_the_library_boundary() {
+    let cfg = Config::default();
+    for result in [
+        run_stats(&cfg, 0),
+        crate::cli::stats::handle_stats(&cfg, Some(0), None, None),
+    ] {
+        assert!(
+            matches!(result, Err(Error::Config(ConfigError::InvalidValue { field, .. })) if field == "stats.top")
+        );
+    }
+}

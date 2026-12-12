@@ -375,3 +375,23 @@ fn every_metadata_list_activates_the_filter_independently() {
         }
     }
 }
+
+#[test]
+fn exclude_only_prescan_retains_just_the_vetoes() {
+    let mut feature = FiltersFeature::default();
+    feature.exclude.exec_ids = Some([42].into());
+    let mut processor = FilterProcessor::compile(&feature).unwrap();
+    let mut scan = TransactionMatches::default();
+    for id in 0..1000 {
+        scan.observe(
+            processor.transaction_filters().unwrap(),
+            LogRecord {
+                trxid: id.to_string(),
+                exec_id: id,
+                ..Default::default()
+            },
+        );
+    }
+    processor.apply_prescan(scan);
+    assert_eq!(processor.trxids.unwrap(), ["42".into()].into());
+}

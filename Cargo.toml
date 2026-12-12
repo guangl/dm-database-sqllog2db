@@ -64,7 +64,7 @@ parquet = { version = "60.0.0", default-features = false, features = ["arrow", "
 
 
 [target.'cfg(windows)'.dependencies]
-same-file = "1.0"
+winapi-util = "0.1.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

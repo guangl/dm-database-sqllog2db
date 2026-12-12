@@ -51,7 +51,7 @@ fn dangling_error_symlink_cannot_truncate_new_export() {
     });
     let err = handle_run(&cfg, true, false, &Arc::default()).unwrap_err();
     assert!(err.to_string().contains("error.file"), "{err}");
-    assert!(std::fs::read_to_string(export).unwrap().contains("SELECT"));
+    assert!(!export.exists(), "reject the dangling alias before writing");
 }
 
 #[cfg(feature = "driver-jdbc")]

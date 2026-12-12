@@ -152,3 +152,24 @@ fn directory_and_special_input_errors_keep_path_context() {
     #[cfg(unix)]
     assert!(super::expand_single("/dev/null").is_err());
 }
+
+#[test]
+fn literal_brackets_take_priority_over_glob_syntax() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sql[1].log");
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(dir.path().join("sql1.log"), "").unwrap();
+    assert_eq!(
+        resolve_inputs(vec![file.display().to_string()]).unwrap(),
+        [file]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_parent_must_not_hide_a_dangling_link() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing", dir.path().join("alias")).unwrap();
+    let alias = dir.path().join("new/../alias");
+    assert!(super::check_destination("logging.file", &alias, &dir.path().join("result")).is_err());
+}

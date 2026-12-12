@@ -27,7 +27,7 @@ pub struct FrequentSqlRow<T = i64> {
 
 #[derive(Debug)]
 pub(super) struct RankedSlowSql {
-    pub row: SlowSqlRow<f32>,
+    pub row: SlowSqlRow<f64>,
     pub source: Option<(usize, String)>,
 }
 
@@ -215,8 +215,11 @@ impl StatsAccumulator {
         if !self.range.contains(&record.ts) {
             return;
         }
-        if self.track_slow && pattern_elapsed_us.is_some() {
-            self.push_slow(record, file_index);
+        let pattern_elapsed_us = pattern_elapsed_us.filter(|us| us.is_finite() && *us >= 0.0);
+        if self.track_slow
+            && let Some(us) = pattern_elapsed_us
+        {
+            self.push_slow(record, file_index, us / 1000.0);
         }
 
         let sql = crate::stats::normalize::normalize_sql(&record.sql);
@@ -235,10 +238,10 @@ impl StatsAccumulator {
     }
 
     /// 推入慢 SQL 条目到最小堆，维护堆大小 ≤ `top_n`。
-    fn push_slow(&mut self, record: &LogRecord, file_index: Option<usize>) {
+    fn push_slow(&mut self, record: &LogRecord, file_index: Option<usize>, elapsed_ms: f64) {
         if self.slow_heap.len() == self.top_n {
             if self.slow_heap.peek().is_some_and(|Reverse(min)| {
-                record.exectime.total_cmp(&min.row.elapsed_ms) != Ordering::Greater
+                elapsed_ms.total_cmp(&min.row.elapsed_ms) != Ordering::Greater
             }) {
                 return;
             }
@@ -247,7 +250,7 @@ impl StatsAccumulator {
         self.slow_heap.push(Reverse(RankedSlowSql {
             row: SlowSqlRow {
                 sql_text: record.sql.clone(),
-                elapsed_ms: record.exectime,
+                elapsed_ms,
                 timestamp: record.ts.clone(),
             },
             source: file_index.map(|idx| (idx, record.sess_id.clone())),

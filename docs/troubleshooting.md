@@ -160,7 +160,7 @@ Windows 终端的 `os error N` 使用 Win32 编号，文字会随系统语言变
 | `扫描日志路径失败` / `Invalid path` / `invalid glob pattern` | 2 | 看后续原因。普通路径须指向文件或目录。glob 的方括号需配对；在 shell 中用引号包住模式，例如 `'sqllogs/**/*.log'`。 |
 | `Failed to read directory` | 2 | 检查报错中具体子目录的读取和进入权限，确认扫描过程中目录仍存在。可先用单个已知文件隔离问题。 |
 | `No .log files found in directory`、`No .log files matched glob pattern`、`未找到 .log 文件` | 单项警告；最终无文件见下一行 | 目录递归扫描和 glob 都只收取小写 `.log` 文件。检查后缀和目录层级；其他后缀可直接传单文件路径。配置中的运行日志和错误明细会从最终输入中排除。 |
-| `No log files found matching inputs` | 2 | 给出至少一个可读日志文件。`stats` 需要文件。在 Unix 上，`run` 发现文件列表为空且 stdin 非终端时会改读 stdin；在批处理环境显式传文件可避免意外读到空输入。Windows 请先把管道数据保存为文件。 |
+| `No log files found matching inputs` | 2 | 给出至少一个可读日志文件。`stats` 需要文件。在 Unix 上，`run` 发现文件列表为空且 stdin 非终端时会改读 stdin；空输入或纯空白输入会返回 2，并保留已有导出文件。Windows 请先把管道数据保存为文件。 |
 | `无法创建输出目录`、`输出文件不可写` | 2 | 核对输出父路径中的每一级都是目录、挂载可写、目标文件未被占用。换到当前账号可写的目录并指定文件名。 |
 
 ## 已找到文件，但打开或解析失败

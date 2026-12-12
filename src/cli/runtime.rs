@@ -67,7 +67,7 @@ pub(super) fn apply_cli_inputs_to_config(cfg: &mut Config, inputs: Vec<String>) 
     }
 }
 
-pub(super) fn load_source(source: super::opts::SourceArgs) -> Result<(Config, TimeRange)> {
+pub(super) fn load_source(source: super::opts::SourceArgs) -> Result<(Config, TimeRange, String)> {
     let mut cfg = load_config(source.config.as_deref())?;
     let mut inputs = source.input;
     inputs.extend(source.paths);
@@ -78,6 +78,7 @@ pub(super) fn load_source(source: super::opts::SourceArgs) -> Result<(Config, Ti
             from: source.from,
             to: source.to,
         },
+        source.config.unwrap_or_else(|| "config.toml".into()),
     ))
 }
 

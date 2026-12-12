@@ -19,6 +19,7 @@ pub(super) fn run_sequential(
     console: &Console<'_>,
     interrupted: &AtomicBool,
 ) -> Result<RunOutput> {
+    super::prepare::check_interrupted(interrupted)?;
     let mut exporter = ExporterManager::from_config(cfg)?;
     exporter.initialize()?;
     log::info!("Parsing and exporting SQL logs...");

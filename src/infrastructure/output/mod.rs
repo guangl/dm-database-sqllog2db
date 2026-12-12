@@ -125,7 +125,9 @@ pub(crate) fn strip_ip_prefix(ip: &str) -> &str {
     if ip.as_bytes().first() != Some(&b':') {
         return ip;
     }
-    if ip.len() > PREFIX.len() && ip[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+    if ip.len() > PREFIX.len()
+        && ip.as_bytes()[..PREFIX.len()].eq_ignore_ascii_case(PREFIX.as_bytes())
+    {
         &ip[PREFIX.len()..]
     } else {
         ip

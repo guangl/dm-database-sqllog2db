@@ -172,3 +172,14 @@ fn invalid_glob_is_a_scan_error() {
     let result = check(&config_with_log_dir("[bad"));
     assert!(result.errors[0].contains("扫描日志路径失败"));
 }
+
+#[test]
+fn parent_cannot_be_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "keep").unwrap();
+    let mut result = super::PreflightResult::default();
+    super::check_path_writable(file.join("sub/out.csv").to_str().unwrap(), &mut result);
+    assert!(result.has_errors());
+    assert_eq!(std::fs::read(file).unwrap(), b"keep");
+}

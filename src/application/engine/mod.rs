@@ -15,12 +15,12 @@ use self::report::{RunSummary, print_run_summary, write_error_log};
 use self::sequential::run_sequential;
 use crate::config::Config;
 use crate::domain::time_range::TimeRange;
-use crate::error::{Error, ErrorStats, Result};
+use crate::error::{ErrorStats, Result};
 pub(crate) use crate::input::check_logging_identity;
 use crate::input::configured_files;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 /// 主编排函数：解析日志文件并导出到配置的导出器。
@@ -29,7 +29,7 @@ use std::time::Instant;
 /// # Errors
 ///
 /// 未找到任何输入文件、导出器初始化/写出发生致命错误，或运行期间收到中断信号
-/// （返回 [`Error::Interrupted`]）时返回错误。
+/// （返回 [`crate::error::Error::Interrupted`]）时返回错误。
 pub fn run(
     cfg: &Config,
     quiet: bool,
@@ -94,9 +94,7 @@ pub(crate) fn run_with_files(
         )?;
     }
     let error_file = write_error_log(cfg, &output.stats);
-    if interrupted.load(Ordering::Acquire) {
-        return Err(Error::Interrupted);
-    }
+    prepare::check_interrupted(interrupted)?;
     print_run_summary(
         quiet,
         verbose,

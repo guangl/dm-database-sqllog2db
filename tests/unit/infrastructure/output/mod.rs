@@ -205,3 +205,8 @@ fn projection_mask_distinguishes_normalized_sql_from_raw_sql() {
             .includes_normalized_sql()
     );
 }
+
+#[test]
+fn non_ascii_ip_text_is_not_sliced_inside_a_character() {
+    assert_eq!(strip_ip_prefix(":ab地址"), ":ab地址");
+}

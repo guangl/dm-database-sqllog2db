@@ -70,6 +70,14 @@ impl ReportOptions {
 ///
 /// from/to 不符合 `YYYY-MM-DD[ HH:MM:SS]` 格式，或 from 晚于 to 时返回错误。
 pub fn validate_stats_time_range(stats: &StatsConfig) -> crate::error::Result<()> {
+    if stats.top == Some(0) {
+        return Err(crate::error::ConfigError::InvalidValue {
+            field: "stats.top".into(),
+            value: "0".into(),
+            reason: "must be at least 1".into(),
+        }
+        .into());
+    }
     crate::domain::time_range::validate_bounds(
         stats.from.as_deref(),
         stats.to.as_deref(),

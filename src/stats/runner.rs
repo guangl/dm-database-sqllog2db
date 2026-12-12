@@ -34,7 +34,6 @@ pub(super) fn collect_report(
     stats: StatsConfig,
     options: ReportOptions,
 ) -> Result<Report> {
-    debug_assert!(stats.top_n() >= 1, "top_n must be >= 1");
     validate_stats_time_range(&stats)?;
     let files = crate::input::configured_files(cfg)?;
     if files.is_empty() {

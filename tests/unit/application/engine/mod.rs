@@ -376,7 +376,9 @@ fn test_min_row_count_zero_matches_all_records() {
     let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
         cfg.filter.as_ref().unwrap(),
     );
-    let matched = super::prepare::scan_transactions(&[logfile], &filters).finish(None);
+    let matched = super::prepare::scan_transactions(&[logfile], &filters, &AtomicBool::new(false))
+        .unwrap()
+        .finish(None);
     assert_eq!(
         matched.len(),
         3,
@@ -421,10 +423,12 @@ fn test_scan_for_trxids_by_transaction_filters_dedup_across_files() {
     let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
         cfg.filter.as_ref().unwrap(),
     );
-    let mut matched = super::prepare::scan_transactions(&[file1, file2], &filters)
-        .finish(None)
-        .into_iter()
-        .collect::<Vec<_>>();
+    let mut matched =
+        super::prepare::scan_transactions(&[file1, file2], &filters, &AtomicBool::new(false))
+            .unwrap()
+            .finish(None)
+            .into_iter()
+            .collect::<Vec<_>>();
     matched.sort();
     assert_eq!(
         matched,
@@ -464,9 +468,13 @@ fn test_two_group_transaction_filters_across_files() {
             vec!["2", "2"],
         ),
         ("[filter.exclude]\nmin_runtime_ms = 50", vec!["3"]),
-        // With no include conditions, prescan selects every ID before vetoes.
+        // Explicit IDs still restrict a scan with only exclusion predicates.
         (
             "[filter.include]\ntrxids=['1']\n[filter.exclude]\nmin_runtime_ms=50",
+            vec![],
+        ),
+        (
+            "[filter.include]\ntrxids=['1','3']\n[filter.exclude]\nsql=['forbidden']",
             vec!["3"],
         ),
         ("[filter.include]\nsql = ['absent']", vec![]),
@@ -493,7 +501,9 @@ fn test_two_group_transaction_filters_across_files() {
             cfg.filter.as_ref(),
             &files,
             crate::domain::time_range::TimeRange::default(),
-        );
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         let mut actual = Vec::new();
         for path in &files {
             for record in crate::input::open_log_file(path).unwrap() {
@@ -611,9 +621,14 @@ fn interruption_is_observed_while_every_record_is_filtered() {
         verbose: false,
         pb: None,
     };
-    let result =
-        super::sequential::run_sequential(&cfg, &pipeline, vec![file], &console, &interrupted)
-            .unwrap();
+    let result = super::sequential::run_sequential(
+        &cfg,
+        &pipeline,
+        vec![file.clone(), file],
+        &console,
+        &interrupted,
+    )
+    .unwrap();
     assert_eq!(result.stats.records_exported, 0);
     assert!(result.stats.filtered_out > 0 && result.stats.filtered_out < records as u64);
 }
@@ -692,7 +707,9 @@ fn records_without_transaction_ids_use_individual_conditions_and_the_cli_time_wi
         from: Some("2025-01-15".into()),
         to: None,
     };
-    let pipeline = super::prepare::prepare_pipeline(cfg.filter.as_ref(), &[], range);
+    let pipeline =
+        super::prepare::prepare_pipeline(cfg.filter.as_ref(), &[], range, &AtomicBool::new(false))
+            .unwrap();
     for (ts, sql, expected) in [
         ("2025-01-14", "keep", false),
         ("2025-01-15", "keep", true),
@@ -864,7 +881,9 @@ fn matched_ids(cfg: &Config, files: &[std::path::PathBuf]) -> std::collections::
     let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
         cfg.filter.as_ref().unwrap(),
     );
-    super::prepare::scan_transactions(files, &filters).finish(None)
+    super::prepare::scan_transactions(files, &filters, &AtomicBool::new(false))
+        .unwrap()
+        .finish(None)
 }
 
 #[test]
@@ -1122,4 +1141,30 @@ fn record_loop_distinguishes_recovery_cancellation_and_fatal_errors() {
         assert_eq!(stats.has_fatal(), fatal);
         assert_eq!(stats.parse_errors, 1);
     }
+}
+
+#[test]
+fn interrupted_prescan_does_not_create_or_truncate_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = csv_config(dir.path(), "[filter.include]\nsql = ['SELECT']");
+    let path = dir.path().join("source.log");
+    let output = dir.path().join("out.csv");
+    std::fs::write(&path, SELECT_RECORD).unwrap();
+    std::fs::write(&output, "previous export").unwrap();
+    let flag = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        super::prepare::scan_transactions(
+            &[path],
+            &crate::pipeline::filters::transaction::TransactionFilters::new(
+                cfg.filter.as_ref().unwrap()
+            ),
+            &flag
+        ),
+        Err(crate::error::Error::Interrupted)
+    ));
+    assert!(matches!(
+        handle_run(&cfg, true, false, &flag),
+        Err(crate::error::Error::Interrupted)
+    ));
+    assert_eq!(std::fs::read(output).unwrap(), b"previous export");
 }

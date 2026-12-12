@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriteMode {
+    Disabled,
     Truncate,
     Append,
 }
@@ -52,6 +53,8 @@ impl CsvExporter {
         let mut exporter = Self::for_path(Path::new(&config.file), projection);
         if config.append {
             exporter.write_mode = WriteMode::Append;
+        } else if !config.overwrite {
+            exporter.write_mode = WriteMode::Disabled;
         }
         exporter.include_performance_metrics = config.include_performance_metrics;
         exporter
@@ -89,6 +92,12 @@ fn open_for_write(path: &Path, mode: WriteMode) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create(true);
     match mode {
+        WriteMode::Disabled => {
+            return Err(write_error(
+                path,
+                "CSV overwrite and append are both disabled",
+            ));
+        }
         WriteMode::Append => options.read(true).append(true),
         WriteMode::Truncate => options.write(true).truncate(true),
     };

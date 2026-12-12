@@ -73,9 +73,7 @@ impl TransactionFilters {
 
     // Explicit IDs match the displayed value. Prescan stores the scoped key.
     pub(super) fn include_explicit(&mut self, ids: TrxidSet) {
-        if !self.include.is_empty() {
-            self.include.push(Condition::ExplicitIds(ids));
-        }
+        self.include.push(Condition::ExplicitIds(ids));
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -84,6 +82,10 @@ impl TransactionFilters {
 
     pub(super) fn accepts(&self, record: &LogRecord) -> bool {
         self.includes(record) && !self.excludes(record)
+    }
+
+    pub(super) fn exclude_only(&self) -> bool {
+        self.include.is_empty() && !self.exclude.is_empty()
     }
 
     fn includes(&self, record: &LogRecord) -> bool {
@@ -98,7 +100,7 @@ impl TransactionFilters {
 #[derive(Default, Debug)]
 pub(crate) struct TransactionMatches {
     included: TrxidSet,
-    excluded: TrxidSet,
+    pub(super) excluded: TrxidSet,
 }
 
 impl TransactionMatches {
@@ -109,7 +111,7 @@ impl TransactionMatches {
         // A veto wins even when an earlier or later file selects the same ID.
         if filters.excludes(&record) {
             self.excluded.insert(record.trxid);
-        } else if filters.includes(&record) {
+        } else if !filters.include.is_empty() && filters.includes(&record) {
             self.included.insert(record.trxid);
         }
     }

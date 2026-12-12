@@ -12,6 +12,7 @@ mod driver_log;
 mod sql_log;
 
 mod error;
+mod identity;
 mod prefetch;
 mod resolver;
 

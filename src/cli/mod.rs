@@ -69,7 +69,8 @@ fn dispatch(cli: Cli) -> Result<i32> {
             rank_by,
             min_calls,
         }) => {
-            let (mut cfg, range) = runtime::load_source(source)?;
+            let (mut cfg, range, config_path) = runtime::load_source(source)?;
+            cfg.stats = cfg.stats.with_overrides(top, range);
             cfg.validate_for_stats()?;
             if cfg.logging.as_ref().is_some_and(|log| log.file.is_some()) {
                 crate::engine::check_logging_identity(
@@ -78,11 +79,18 @@ fn dispatch(cli: Cli) -> Result<i32> {
                     false,
                 )?;
             }
+            if let Some(log) = cfg.logging.as_ref().and_then(|log| log.file.as_deref()) {
+                crate::input::check_destination(
+                    "logging.file",
+                    log.as_ref(),
+                    config_path.as_ref(),
+                )?;
+            }
             verbosity.init_logging(&mut cfg)?;
             stats::handle_stats_with_detail(
                 &cfg,
-                top,
-                range,
+                None,
+                crate::domain::time_range::TimeRange::default(),
                 verbosity == Verbosity::Verbose,
                 rank_by,
                 min_calls,

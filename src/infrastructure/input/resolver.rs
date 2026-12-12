@@ -1,4 +1,5 @@
 //! Discover input files from explicit paths, directories and glob patterns.
+use super::identity::{FileKey, destination_key, file_id};
 use crate::config::Config;
 use crate::error::{Error, ParserError, Result};
 use crate::infrastructure::io_diagnostic;
@@ -54,6 +55,9 @@ impl InputFiles {
                         .any(|input| Path::new(input) == path)
             });
         }
+        let mut seen = std::collections::HashSet::new();
+        self.paths
+            .retain(|p| file_id(p).ok().is_none_or(|id| seen.insert(id)));
         self.paths
     }
 }
@@ -107,10 +111,7 @@ pub(crate) fn check_output_identity(cfg: &Config, inputs: &[PathBuf]) -> Result<
 
 // Compare future destinations via their parents too, e.g. out.csv and ./out.csv.
 pub(crate) fn check_destination(field: &str, path: &Path, output: &Path) -> Result<()> {
-    if path == output
-        || destination(path).is_some_and(|p| Some(p) == destination(output))
-        || (path.try_exists()? && find_alias(output, std::slice::from_ref(&path))?.is_some())
-    {
+    if path == output || destination_key(path)? == destination_key(output)? {
         return Err(crate::error::ConfigError::InvalidValue {
             field: field.into(),
             value: path.display().to_string(),
@@ -122,6 +123,14 @@ pub(crate) fn check_destination(field: &str, path: &Path, output: &Path) -> Resu
 }
 
 fn check_inputs(output: &Path, field: &str, inputs: &[PathBuf]) -> Result<()> {
+    if output.is_symlink() && !output.try_exists()? {
+        return Err(crate::error::ConfigError::InvalidValue {
+            field: field.into(),
+            value: output.display().to_string(),
+            reason: "dangling output symlink".into(),
+        }
+        .into());
+    }
     if let Some(input) = find_alias(output, inputs)? {
         return Err(crate::error::ConfigError::InvalidValue {
             field: field.into(),
@@ -134,27 +143,11 @@ fn check_inputs(output: &Path, field: &str, inputs: &[PathBuf]) -> Result<()> {
 }
 
 fn find_alias<'a, P: AsRef<Path>>(output: &Path, inputs: &'a [P]) -> Result<Option<&'a Path>> {
-    let metadata = match std::fs::metadata(output) {
-        Ok(metadata) if metadata.is_file() => metadata,
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    #[cfg(unix)]
-    let same_as_output = |input: &Path| -> std::io::Result<bool> {
-        use std::os::unix::fs::MetadataExt;
-        let other = input.metadata()?;
-        Ok(metadata.dev() == other.dev() && metadata.ino() == other.ino())
-    };
-    #[cfg(windows)]
-    let same_as_output = {
-        let _ = metadata;
-        let handle = same_file::Handle::from_path(output)?;
-        move |input: &Path| same_file::Handle::from_path(input).map(|other| other == handle)
-    };
-    for input in inputs {
-        if same_as_output(input.as_ref())? {
-            return Ok(Some(input.as_ref()));
+    if let FileKey::Existing(id) = destination_key(output)? {
+        for input in inputs {
+            if file_id(input.as_ref())? == id {
+                return Ok(Some(input.as_ref()));
+            }
         }
     }
     Ok(None)
@@ -163,7 +156,7 @@ fn find_alias<'a, P: AsRef<Path>>(output: &Path, inputs: &'a [P]) -> Result<Opti
 /// 展开单条 input（文件/目录/glob 模式）为日志文件列表
 fn expand_single(input: &str) -> Result<Vec<PathBuf>> {
     // Glob 模式检测
-    if input.contains(['*', '?', '[']) {
+    if input.contains(['*', '?', '[']) && !Path::new(input).exists() {
         return scan_glob(input);
     }
 
