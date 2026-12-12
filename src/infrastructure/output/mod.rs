@@ -93,6 +93,17 @@ impl ExportStats {
         Self::default()
     }
 
+    fn flush_summary(self) -> String {
+        if self.flush_operations > 0 {
+            format!(
+                " | flushed: {} times (recent {} entries)",
+                self.flush_operations, self.last_flush_size
+            )
+        } else {
+            String::new()
+        }
+    }
+
     pub fn record_success(&mut self) {
         self.exported += 1;
     }

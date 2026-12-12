@@ -332,3 +332,33 @@ fn failed_rebind_invalidates_only_the_affected_statement() {
         Some("SELECT 'alice'")
     );
 }
+
+#[test]
+fn skips_missing_slots_and_reports_long_unicode_mismatch() {
+    let mut record = LogRecord::default();
+    let mut params = ParamBuffer::new();
+    let mut scratch = Vec::new();
+    let tags = vec!["SEL".into()];
+    cache_params(
+        &record,
+        "PARAMS(SEQNO, TYPE, DATA)={(0, DEC, 1)}",
+        &mut params,
+    );
+    record.tag = Some("SEL".into());
+    for sql in [
+        "SELECT 2".to_owned(),
+        format!("SELECT {},?,?", "列".repeat(92)),
+    ] {
+        assert!(
+            compute_normalized(&record, &sql, &mut params, &tags, None, &mut scratch).is_none()
+        );
+    }
+    assert_eq!(count_placeholders("select ? - 3 / 5"), (1, false));
+}
+
+#[test]
+fn malformed_initial_binding_does_not_create_a_session() {
+    let mut buffer = ParamBuffer::new();
+    cache_params(&LogRecord::default(), "PARAMS(incomplete", &mut buffer);
+    assert!(buffer.is_empty());
+}

@@ -118,9 +118,11 @@ pub(crate) fn export_records(
     let records = open_with_format(path, format)?;
     // With glibc, passing heap-owned SQL fields between threads costs more than
     // overlapping parsing with plain CSV writes. Keep their allocation and drop together.
-    let read_directly = cfg!(all(target_os = "linux", target_env = "gnu"))
-        && plain_csv
-        && format == InputFormat::SqlLog;
+    let read_directly = prefer_direct_read(
+        format,
+        plain_csv,
+        cfg!(all(target_os = "linux", target_env = "gnu")),
+    );
     if read_directly
         || !path
             .metadata()
@@ -129,6 +131,10 @@ pub(crate) fn export_records(
         return Ok(records);
     }
     Ok(prefetch::prefetch(records))
+}
+
+fn prefer_direct_read(format: InputFormat, plain_csv: bool, glibc: bool) -> bool {
+    glibc && plain_csv && format == InputFormat::SqlLog
 }
 
 #[cfg(test)]

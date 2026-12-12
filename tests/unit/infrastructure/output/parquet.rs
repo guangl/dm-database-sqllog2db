@@ -196,3 +196,111 @@ fn default_schema_keeps_column_types_and_optional_metrics() {
         assert_eq!(column.iter().collect::<Vec<_>>(), [None, second], "{name}");
     }
 }
+
+#[test]
+fn parquet_lifecycle_errors_and_drop_preserve_valid_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("result.parquet");
+    for compression in [ParquetCompression::Snappy, ParquetCompression::Uncompressed] {
+        let cfg = ParquetExporterConfig {
+            file: path.display().to_string(),
+            overwrite: true,
+            compression,
+            ..Default::default()
+        };
+        let mut out = ParquetExporter::from_config(&cfg);
+        assert!(format!("{out:?}").contains("result.parquet"));
+        assert!(
+            out.export(&sample_record())
+                .unwrap_err()
+                .to_string()
+                .contains("not initialized")
+        );
+        out.initialize().unwrap();
+        out.export(&sample_record()).unwrap();
+        drop(out);
+        assert_eq!(
+            ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap())
+                .unwrap()
+                .metadata()
+                .file_metadata()
+                .num_rows(),
+            1
+        );
+        let mut out = ParquetExporter::from_config(&cfg);
+        out.initialize().unwrap();
+        out.export(&sample_record()).unwrap();
+        out.writer.take();
+        assert!(
+            out.finalize()
+                .unwrap_err()
+                .to_string()
+                .contains("not initialized")
+        );
+        let mut out = ParquetExporter::from_config(&cfg);
+        out.initialize().unwrap();
+        out.export(&sample_record()).unwrap();
+        out.columns.clear();
+        assert!(
+            out.finalize()
+                .unwrap_err()
+                .to_string()
+                .contains("build record batch failed")
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "unsupported export column type")]
+fn unsupported_arrow_type_is_rejected() {
+    let _ = super::ColumnBuffer::with_capacity(&super::DataType::Boolean, 1);
+}
+
+#[test]
+#[should_panic(expected = "column buffer matches the schema")]
+fn inconsistent_schema_cannot_silently_shift_column_values() {
+    let mut exporter = ParquetExporter::from_config(&ParquetExporterConfig::default());
+    exporter.columns.push(super::ColumnBuffer::with_capacity(
+        &super::DataType::Int32,
+        1,
+    ));
+    exporter.append_record(&sample_record(), None);
+}
+
+#[test]
+fn parquet_parent_creation_error_includes_output_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("file");
+    std::fs::write(&parent, "keep").unwrap();
+    let mut output = ParquetExporter::from_config(&ParquetExporterConfig {
+        file: parent.join("sub/out.parquet").display().to_string(),
+        ..Default::default()
+    });
+    assert!(
+        output
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("out.parquet")
+    );
+}
+
+#[test]
+fn finalize_is_idempotent_and_reports_a_read_only_sink() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("readonly");
+    std::fs::write(&path, "keep").unwrap();
+    let mut out = ParquetExporter::from_config(&ParquetExporterConfig::default());
+    out.finalize().unwrap();
+    let schema = ParquetExporter::build_schema(&[OutputField::Sql]);
+    out.writer =
+        Some(super::ArrowWriter::try_new(File::open(&path).unwrap(), schema, None).unwrap());
+    assert!(
+        out.finalize()
+            .unwrap_err()
+            .to_string()
+            .contains("finalize failed")
+    );
+    out.finalize().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"keep");
+}

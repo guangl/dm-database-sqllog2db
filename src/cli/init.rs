@@ -166,10 +166,7 @@ fn apply_wizard_answers_to_template(answers: &WizardAnswers) -> String {
         r#"inputs = ["sqllogs"]"#,
         &format!(r#"inputs = ["{escaped_inputs}"]"#),
     );
-    match answers.exporter {
-        ExporterChoice::Parquet => unreachable!("handled above"),
-        ExporterChoice::Csv => apply_csv_substitutions(&content, answers),
-    }
+    apply_csv_substitutions(&content, answers)
 }
 
 use std::io::{BufRead, Write};

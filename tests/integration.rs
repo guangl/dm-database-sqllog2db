@@ -116,8 +116,23 @@ fn test_handle_run_empty_dir_returns_no_files_found() {
 
 #[test]
 #[cfg(not(target_os = "windows"))]
-#[ignore = "stdin tty behavior is non-deterministic in CI; covered indirectly by C3"]
-fn test_handle_run_empty_dir_unix_behavior() {}
+fn test_handle_run_empty_dir_unix_behavior() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("empty")).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+        .current_dir(dir.path())
+        .env_remove("SQLLOG2DB_CONFIG")
+        .args(["run", "-i", "empty", "-o", "out.csv"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("No log files found"),
+        "{output:?}"
+    );
+    assert!(!dir.path().join("out.csv").exists());
+}
 
 #[test]
 fn default_csv_preserves_source_duration_and_unit() {

@@ -12,28 +12,15 @@ use std::path::{Path, PathBuf};
 pub(super) fn resolve_input_files(
     cfg: &Config,
     log_files: Vec<PathBuf>,
+    stdin: Option<&mut dyn std::io::Read>,
     interrupted: &std::sync::atomic::AtomicBool,
 ) -> Result<(Vec<PathBuf>, Option<tempfile::NamedTempFile>)> {
-    use std::io::{Read, Write};
     if !log_files.is_empty() {
         return Ok((log_files, None));
     }
-    if cfg!(unix) && !std::io::stdin().is_terminal() {
+    if let Some(input) = stdin {
         check_output_identity(cfg, &[PathBuf::from("/dev/stdin")])?;
-        let mut spool = tempfile::NamedTempFile::new()?;
-        let mut input = std::io::stdin().lock();
-        let mut buffer = [0; 8192];
-        loop {
-            if interrupted.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(crate::error::Error::Interrupted);
-            }
-            match input.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => spool.write_all(&buffer[..n])?,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let spool = spool_input(input, interrupted)?;
         if spool.as_file().metadata()?.len() > 0 {
             return Ok((vec![spool.path().to_owned()], Some(spool)));
         }
@@ -42,6 +29,28 @@ pub(super) fn resolve_input_files(
         inputs: cfg.sqllog.inputs.clone(),
     }
     .into())
+}
+
+pub(super) fn spool_input(
+    input: &mut dyn std::io::Read,
+    interrupted: &std::sync::atomic::AtomicBool,
+) -> Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let mut spool = tempfile::NamedTempFile::new()?;
+
+    let mut buffer = [0; 8192];
+    loop {
+        if interrupted.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(crate::error::Error::Interrupted);
+        }
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => spool.write_all(&buffer[..n])?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(spool)
 }
 
 pub(crate) fn check_logging_identity(
@@ -153,9 +162,12 @@ pub(super) fn merge_trxid_prescan(cfg: &Config, log_files: &[PathBuf]) -> Option
     let mut final_cfg = cfg.clone();
     let merged = final_cfg.filter.as_mut()?;
     merged.merge_found_trxids(matches.included.into_iter().collect());
-    if let Some(ids) = &mut merged.include.trxids {
-        ids.retain(|id| !matches.excluded.contains(id));
-    }
+    merged
+        .include
+        .trxids
+        .as_mut()
+        .expect("merge initializes transaction IDs")
+        .retain(|id| !matches.excluded.contains(id));
     Some(final_cfg)
 }
 

@@ -248,4 +248,4 @@ fn parse_log_level(level_str: &str) -> Result<LevelFilter> {
 
 #[cfg(test)]
 #[path = "../../tests/unit/infrastructure/logging.rs"]
-mod tests;
+pub(crate) mod tests;

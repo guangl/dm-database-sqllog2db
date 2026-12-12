@@ -113,8 +113,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check coverage (≥ 70 % lines)
-        run: cargo llvm-cov --locked --fail-under-lines 70
+      - name: Require 100% line and function coverage
+        run: cargo llvm-cov --locked --all-features --fail-under-lines 100 --fail-under-functions 100
 
   dependency-review:
     name: Dependency review

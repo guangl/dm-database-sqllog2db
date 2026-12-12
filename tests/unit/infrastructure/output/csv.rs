@@ -739,3 +739,57 @@ fn default_and_projected_rows_preserve_column_values_and_sql_quoting() {
         b"\"SELECT \"\"x\"\", 1\",\"SELECT \"\"x\"\", ?\",\"SELECT \"\"x\"\", 1\"\n",
     );
 }
+
+#[test]
+fn csv_writer_surfaces_open_write_and_flush_failures() {
+    use std::io::BufWriter;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let mut csv = CsvExporter::new(&path);
+    assert!(
+        csv.export(&LogRecord::default())
+            .unwrap_err()
+            .to_string()
+            .contains("not initialized")
+    );
+    assert!(
+        CsvExporter::new(dir.path())
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("open failed")
+    );
+    std::fs::write(&path, "unchanged").unwrap();
+    assert!(
+        CsvExporter::new(path.join("dir/out.csv"))
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("create dir failed")
+    );
+    let readonly = || std::fs::File::open(&path).unwrap();
+    csv.writer = Some(BufWriter::with_capacity(1, readonly()));
+    assert!(
+        csv.export(&LogRecord::default())
+            .unwrap_err()
+            .to_string()
+            .contains("write failed")
+    );
+    csv.writer = Some(BufWriter::new(readonly()));
+    csv.export(&LogRecord::default()).unwrap();
+    assert!(
+        csv.finalize()
+            .unwrap_err()
+            .to_string()
+            .contains("flush failed")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
+    csv.initialize().unwrap();
+    drop(csv);
+    assert!(std::fs::read_to_string(path).unwrap().starts_with("ts,"));
+}
+
+#[test]
+fn csv_finalize_is_safe_before_initialization() {
+    CsvExporter::new("unused.csv").finalize().unwrap();
+}

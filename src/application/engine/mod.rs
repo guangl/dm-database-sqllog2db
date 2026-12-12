@@ -60,7 +60,14 @@ pub(crate) fn run_with_files(
     log_files: Vec<PathBuf>,
     total_start: Instant,
 ) -> Result<ErrorStats> {
-    let (log_files, _spool) = resolve_input_files(cfg, log_files, interrupted)?;
+    let mut stdin = std::io::stdin();
+    let piped = cfg!(unix) && !std::io::IsTerminal::is_terminal(&stdin);
+    let (log_files, _spool) = resolve_input_files(
+        cfg,
+        log_files,
+        piped.then_some(&mut stdin as &mut dyn std::io::Read),
+        interrupted,
+    )?;
     prepare::check_output_identity(cfg, &log_files)?;
     let merged = merge_trxid_prescan(cfg, &log_files);
     let final_cfg: &Config = merged.as_ref().unwrap_or(cfg);

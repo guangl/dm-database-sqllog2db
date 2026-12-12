@@ -153,3 +153,30 @@ fn plugin_completion_is_read_only_and_context_aware() {
     }
     assert!(!dir.path().join("config.toml").exists());
 }
+
+#[test]
+fn completion_handles_limits_enums_and_missing_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let query = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+            .current_dir(dir.path())
+            .env_remove("HOME")
+            .env_remove("USERPROFILE")
+            .arg("__complete")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(query(&["stats", "--rank-by", "p"]), "p95\n");
+    assert_eq!(query(&["run", "-c", "~/"]), "");
+    assert_eq!(query(&["run", "-i", "absent/"]), "");
+    std::fs::write(dir.path().join(".hidden"), "").unwrap();
+    for i in 0..340 {
+        std::fs::write(dir.path().join(format!("{i:0200}")), "").unwrap();
+    }
+    let result = query(&["run", "-i", ""]);
+    assert!(!result.contains(".hidden"));
+    assert_eq!(result.lines().count(), 65536 / 201);
+}

@@ -115,3 +115,43 @@ fn test_strip_ip_prefix_colon_non_ffff() {
     // Starts with ':' but not the exact ffff prefix
     assert_eq!(strip_ip_prefix("::1"), "::1");
 }
+
+#[test]
+fn minimum_exporter_inherits_the_default_forwarding_methods() {
+    #[derive(Default)]
+    struct Sink(usize);
+    impl Exporter for Sink {
+        fn initialize(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn export(&mut self, _: &LogRecord) -> Result<()> {
+            self.0 += 1;
+            Ok(())
+        }
+        fn finalize(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let mut sink = Sink::default();
+    sink.initialize().unwrap();
+    sink.export_one_preparsed(&LogRecord::default(), false, Some("select 1"))
+        .unwrap();
+    sink.finalize().unwrap();
+    assert_eq!(sink.0, 1);
+    assert!(sink.stats_snapshot().is_none());
+}
+
+#[test]
+fn flush_summary_includes_batch_size_only_when_flushed() {
+    let stats = ExportStats {
+        flush_operations: 3,
+        last_flush_size: 17,
+        ..Default::default()
+    };
+    assert!(
+        stats
+            .flush_summary()
+            .contains("3 times (recent 17 entries)")
+    );
+    assert_eq!(ExportStats::default().flush_summary(), "");
+}

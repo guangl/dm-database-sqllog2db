@@ -226,3 +226,32 @@ fn test_format_error_output_config_parse_failed_is_critical() {
         "should not use old Suggestion: prefix, got: {formatted}"
     );
 }
+
+#[test]
+fn cli_distinguishes_partial_fatal_and_interrupted_outcomes() {
+    let mut stats = ErrorStats::default();
+    stats.add_parse_error();
+    assert_eq!(exit_code(Ok(CommandOutcome::Exported(stats.clone()))), 1);
+    stats.set_fatal("failed".into());
+    assert_eq!(exit_code(Ok(CommandOutcome::Exported(stats))), 2);
+    let flag = Arc::new(AtomicBool::new(false));
+    interrupt_callback(flag.clone())();
+    assert!(flag.load(Ordering::Acquire));
+    assert_eq!(exit_code(Err(Error::Interrupted)), 130);
+}
+
+#[test]
+fn exit_status_for_success_and_io_failure() {
+    use super::{CommandOutcome, EXIT_FATAL, exit_code};
+    assert_eq!(exit_code(Ok(CommandOutcome::Finished(7))), 7);
+    assert_eq!(
+        exit_code(Ok(CommandOutcome::Exported(
+            crate::error::ErrorStats::default()
+        ))),
+        0
+    );
+    assert_eq!(
+        exit_code(Err(Error::Io(std::io::Error::other("failed")))),
+        EXIT_FATAL
+    );
+}

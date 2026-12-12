@@ -33,6 +33,10 @@ pub(super) fn run_sequential(
     if !console.quiet {
         exporter.log_stats();
     }
+    finish_export(result, finalized)
+}
+
+pub(super) fn finish_export(result: Result<RunOutput>, finalized: Result<()>) -> Result<RunOutput> {
     match result {
         Ok(output) => finalized.map(|()| output),
         Err(error) => {
@@ -61,11 +65,18 @@ fn run_file_loop(
         let file = FileProgress::start(console, path, index + 1, log_files.len());
         let stats = writer.write_file(&file, interrupted);
         file.finish(&stats);
+        output.add_file(path, stats)?;
+    }
+    Ok(output)
+}
+
+impl RunOutput {
+    pub(super) fn add_file(&mut self, path: &std::path::Path, stats: ErrorStats) -> Result<()> {
         if let Some(reason) = stats.fatal_error {
             return Err(ExportError::Fatal { reason }.into());
         }
-        output.files.push((path.clone(), stats.records_exported));
-        output.stats.merge(&stats);
+        self.files.push((path.to_owned(), stats.records_exported));
+        self.stats.merge(&stats);
+        Ok(())
     }
-    Ok(output)
 }

@@ -8,7 +8,7 @@
 | --- | --- |
 | 功能测试 | Linux、Windows、macOS 的 `cargo test --locked` 全部通过；已有明确标注 ignored 的测试仍按现状处理 |
 | 代码质量 | rustfmt、Clippy 零警告、文档零警告、benchmark 编译全部通过 |
-| 覆盖率 | 行覆盖率 ≥ 70%，沿用现有 CI 标准 |
+| 覆盖率 | Ubuntu 全特性测试的行覆盖率和函数覆盖率均为 100% |
 | 导出内存 | CSV 测 1、4、16 份日志，每份约 256 MiB；每个场景独立启动进程 |
 | 峰值上限 | 每个导出进程峰值 RSS ≤ 128 MiB；不是虚拟内存，也不是退出后的内存差值 |
 | 增长上限 | 同格式 4、16 文件场景分别相对 1 文件场景，峰值 RSS 增量 ≤ 32 MiB |
@@ -41,7 +41,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
 cargo bench --locked --no-run
-cargo llvm-cov --locked --fail-under-lines 70
+cargo llvm-cov --locked --all-features --fail-under-lines 100 --fail-under-functions 100
 cargo build --release --locked
 python3 -B -m unittest discover -s tests/python -p 'test_*.py' -v
 python3 scripts/check_export_memory.py target/release/sqllog2db \
@@ -55,7 +55,7 @@ python3 scripts/check_export_memory.py target/release/sqllog2db \
 
 以下为移除 SQLite 前的历史证据，不代表当前版本的验收结果；当前脚本仅检查 CSV。
 
-本机 Rust 功能测试 542 项通过（另有 3 项既有 ignored）；rustfmt、Clippy、文档检查及 benchmark 编译全部通过。行覆盖率为 89.71%，高于 70% 门槛。
+本机 Rust 功能测试 542 项通过（另有 3 项既有 ignored）；rustfmt、Clippy、文档检查及 benchmark 编译全部通过。行覆盖率为 89.71%，高于当时的 70% 门槛。
 
 macOS 修复版执行上述完整内存矩阵，6/6 场景通过：
 

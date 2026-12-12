@@ -138,3 +138,17 @@ fn test_log_files_multi_input_mixes_file_dir_glob() {
     .unwrap();
     assert_eq!(files.len(), 3, "expected 3 files, got: {files:?}");
 }
+
+#[test]
+fn directory_and_special_input_errors_keep_path_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("vanished");
+    let err = super::scan_directory(&missing).unwrap_err();
+    assert!(err.to_string().contains("vanished"));
+    let file = dir.path().join("plain");
+    std::fs::write(&file, "").unwrap();
+    let err = super::expand_single(file.join("child").to_str().unwrap()).unwrap_err();
+    assert!(err.to_string().contains("child"));
+    #[cfg(unix)]
+    assert!(super::expand_single("/dev/null").is_err());
+}

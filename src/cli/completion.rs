@@ -202,3 +202,7 @@ fn inline_value<'a, 'b>(
         .takes_values()
         .then_some((arg, attached, value))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/cli/completion.rs"]
+mod tests;

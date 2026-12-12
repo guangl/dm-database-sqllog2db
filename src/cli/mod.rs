@@ -32,7 +32,11 @@ enum CommandOutcome {
 /// Execute the CLI and return its process exit code.
 #[must_use]
 pub fn run() -> i32 {
-    match dispatch() {
+    exit_code(dispatch())
+}
+
+fn exit_code(outcome: Result<CommandOutcome>) -> i32 {
+    match outcome {
         Ok(CommandOutcome::Exported(stats)) => {
             if stats.has_fatal() {
                 return EXIT_FATAL;
@@ -57,12 +61,15 @@ pub fn run() -> i32 {
 fn install_interrupt_handler() -> Arc<AtomicBool> {
     let interrupted = Arc::new(AtomicBool::new(false));
     let interrupted_flag = Arc::clone(&interrupted);
-    ctrlc::set_handler(move || {
-        interrupted_flag.store(true, Ordering::Release);
-    })
-    .ok();
+    ctrlc::set_handler(interrupt_callback(interrupted_flag)).ok();
 
     interrupted
+}
+
+fn interrupt_callback(flag: Arc<AtomicBool>) -> impl Fn() {
+    move || {
+        flag.store(true, Ordering::Release);
+    }
 }
 
 fn init_command_logging(cli: &cli::opts::Cli) {

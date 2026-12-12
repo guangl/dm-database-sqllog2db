@@ -525,3 +525,28 @@ fn os_error_codes_select_actionable_diagnostics() {
         assert!(message.contains(&error.to_string()), "{message}");
     }
 }
+
+#[test]
+fn merge_at_the_diagnostic_cap_keeps_counting_without_growing() {
+    let mut stats = ErrorStats {
+        parse_error_records: vec![
+            ParseErrorRecord {
+                line_number: 1,
+                raw_truncated: String::new(),
+                kind: ErrorKind::ParseFailed
+            };
+            ErrorStats::MAX_PARSE_RECORDS
+        ],
+        ..Default::default()
+    };
+    let mut next = ErrorStats::default();
+    next.add_parse_error();
+    next.parse_error_records
+        .push(stats.parse_error_records[0].clone());
+    stats.merge(&next);
+    assert_eq!(
+        stats.parse_error_records.len(),
+        ErrorStats::MAX_PARSE_RECORDS
+    );
+    assert_eq!(stats.parse_errors, 1);
+}

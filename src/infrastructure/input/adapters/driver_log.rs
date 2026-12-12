@@ -10,8 +10,14 @@ use std::path::Path;
 pub(super) fn open(path: &Path) -> Result<RecordIterator, InputParseError> {
     let records = LogParserBuilder::new(path)
         .encoding_hint(dm_database_driver_log::FileEncodingHint::Auto)
-        .build()?
-        .iter()?;
+        .build()?;
+    open_parser(&records)
+}
+
+pub(super) fn open_parser(
+    parser: &dm_database_driver_log::LogParser,
+) -> Result<RecordIterator, InputParseError> {
+    let records = parser.iter()?;
     Ok(Box::new(records.map(|result| {
         result
             .map(driver_event_to_model)
@@ -62,7 +68,7 @@ fn jdbc_to_model(event: JdbcEvent) -> LogRecord {
 }
 
 #[cfg(feature = "driver-dm-provider")]
-fn provider_to_model(event: dm_database_driver_log::DmProviderEvent) -> LogRecord {
+pub(super) fn provider_to_model(event: dm_database_driver_log::DmProviderEvent) -> LogRecord {
     let session_id = event
         .session_id
         .map(|id| id.to_string())

@@ -79,3 +79,11 @@ fn scientific_literals_keep_binary_operators_and_identifiers() {
     );
     assert_eq!(normalize_sql("SELECT 1e+, 2E"), "SELECT ?e+, ?E");
 }
+
+#[test]
+fn preserve_comments_and_consume_multidigit_exponents() {
+    assert_eq!(
+        normalize_sql("select /* 22 */ 1e-123 -- 'abc'\n"),
+        "select /* 22 */ ? -- 'abc'\n"
+    );
+}

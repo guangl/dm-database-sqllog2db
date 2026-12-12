@@ -92,13 +92,20 @@ fn writer_ref<'a>(
     })
 }
 
-fn open_for_write(path: &Path, write_mode: WriteMode) -> Result<(File, bool)> {
-    ensure_parent_dir(path).map_err(|e| {
+fn io_failure<'a>(
+    path: &'a Path,
+    operation: &'static str,
+) -> impl FnOnce(std::io::Error) -> Error + 'a {
+    move |error| {
         Error::Export(ExportError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: format!("create dir failed: {}", io_diagnostic::describe(&e)),
+            path: path.to_owned(),
+            reason: format!("{operation} failed: {}", io_diagnostic::describe(&error)),
         })
-    })?;
+    }
+}
+
+fn open_for_write(path: &Path, write_mode: WriteMode) -> Result<(File, bool)> {
+    ensure_parent_dir(path).map_err(io_failure(path, "create dir"))?;
 
     let append_mode = write_mode == WriteMode::Append;
 
@@ -115,12 +122,7 @@ fn open_for_write(path: &Path, write_mode: WriteMode) -> Result<(File, bool)> {
             .truncate(true)
             .open(path)
     }
-    .map_err(|e| {
-        Error::Export(ExportError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: format!("open failed: {}", io_diagnostic::describe(&e)),
-        })
-    })?;
+    .map_err(io_failure(path, "open"))?;
 
     Ok((file, append_mode))
 }
@@ -144,12 +146,7 @@ impl Exporter for CsvExporter {
             BufReader::new(&file)
                 .take(header.len() as u64 + 1)
                 .read_until(b'\n', &mut existing)
-                .map_err(|e| {
-                    Error::Export(ExportError::WriteFailed {
-                        path: current_path.clone(),
-                        reason: format!("read CSV header failed: {}", io_diagnostic::describe(&e)),
-                    })
-                })?;
+                .map_err(io_failure(&current_path, "read CSV header"))?;
             if existing
                 .strip_suffix(b"\r\n")
                 .or_else(|| existing.strip_suffix(b"\n"))
@@ -170,23 +167,15 @@ impl Exporter for CsvExporter {
             reader
                 .seek(SeekFrom::End(-1))
                 .and_then(|_| reader.read_exact(&mut last))
-                .map_err(|e| {
-                    Error::Export(ExportError::WriteFailed {
-                        path: current_path.clone(),
-                        reason: format!("read CSV tail failed: {}", io_diagnostic::describe(&e)),
-                    })
-                })?;
+                .map_err(io_failure(&current_path, "read CSV tail"))?;
             self.needs_separator = last[0] != b'\n';
         }
         let mut writer = BufWriter::with_capacity(1024 * 1024, file);
 
         if !append_mode || file_is_empty {
-            writer.write_all(&header).map_err(|e| {
-                Error::Export(ExportError::WriteFailed {
-                    path: current_path,
-                    reason: format!("write header failed: {}", io_diagnostic::describe(&e)),
-                })
-            })?;
+            writer
+                .write_all(&header)
+                .map_err(io_failure(&current_path, "write header"))?;
         }
 
         self.writer = Some(writer);
@@ -220,12 +209,7 @@ impl Exporter for CsvExporter {
         writer
             .write_all(separator)
             .and_then(|()| writer.write_all(bytes))
-            .map_err(|e| {
-                Error::Export(ExportError::WriteFailed {
-                    path: path.to_path_buf(),
-                    reason: format!("write failed: {}", io_diagnostic::describe(&e)),
-                })
-            })?;
+            .map_err(io_failure(path, "write"))?;
         self.needs_separator = false;
         self.stats.record_success();
         Ok(())
@@ -233,13 +217,7 @@ impl Exporter for CsvExporter {
 
     fn finalize(&mut self) -> Result<()> {
         if let Some(mut writer) = self.writer.take() {
-            let path = self.path.clone();
-            writer.flush().map_err(|e| {
-                Error::Export(ExportError::WriteFailed {
-                    path,
-                    reason: format!("flush failed: {}", io_diagnostic::describe(&e)),
-                })
-            })?;
+            writer.flush().map_err(io_failure(&self.path, "flush"))?;
         }
         Ok(())
     }

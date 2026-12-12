@@ -126,6 +126,11 @@ pub(super) fn write_error_log<'a>(
 
 fn write_error_records(path: &str, stats: &ErrorStats) -> std::io::Result<()> {
     let mut writer = std::io::BufWriter::new(std::fs::File::create(path)?);
+    render_errors(&mut writer, stats)?;
+    writer.flush()
+}
+
+pub(super) fn render_errors(writer: &mut dyn Write, stats: &ErrorStats) -> std::io::Result<()> {
     let truncated = stats.parse_errors > stats.parse_error_records.len();
     for rec in &stats.parse_error_records {
         write!(writer, "[ERROR] ")?;
@@ -146,5 +151,5 @@ fn write_error_records(path: &str, stats: &ErrorStats) -> std::io::Result<()> {
             stats.parse_errors
         )?;
     }
-    writer.flush()
+    Ok(())
 }
