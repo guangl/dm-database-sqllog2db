@@ -2,6 +2,16 @@ name: CI
 
 on:
   workflow_call:
+  push:
+    # Seed caches that future pull requests can restore from main.
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - .cargo/**
+      - rust-toolchain*
+      - .github/workflows/ci.yaml
+      - .github/workflows/export-memory.yaml
   pull_request:
     branches: [main]
 
@@ -28,7 +38,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run tests
         shell: bash
@@ -51,7 +61,9 @@ jobs:
           components: clippy, rustfmt
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: lint-and-bench
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -80,7 +92,7 @@ jobs:
           toolchain: "1.95.0"
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: msrv
 
@@ -111,7 +123,7 @@ jobs:
           tool: cargo-llvm-cov
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Require 100% line and function coverage
         run: cargo llvm-cov --locked --all-features --fail-under-lines 100 --fail-under-functions 100
