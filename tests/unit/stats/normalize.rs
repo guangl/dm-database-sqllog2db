@@ -66,3 +66,16 @@ fn regression_quoted_identifiers_survive_normalization() {
     let sql = r#"SELECT "1","2","a""3","it's 4" FROM "123" WHERE x=1"#;
     assert_eq!(normalize_sql(sql), sql.replace("x=1", "x=?"));
 }
+
+#[test]
+fn scientific_literals_keep_binary_operators_and_identifiers() {
+    assert_eq!(
+        normalize_sql("SELECT 1e3, -2.3E-4, +3E+5, col1e3, 1e2-3e4"),
+        "SELECT ?, ?, ?, col1e3, ?-?"
+    );
+    assert_eq!(
+        normalize_sql("SELECT .5e-2, -.5E3, 1.e6, 1."),
+        "SELECT ?, ?, ?, ?."
+    );
+    assert_eq!(normalize_sql("SELECT 1e+, 2E"), "SELECT ?e+, ?E");
+}

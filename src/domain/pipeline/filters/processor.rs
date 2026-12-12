@@ -143,7 +143,12 @@ impl LogProcessor for FilterProcessor {
 
         if !unkeyed && let Some(trxids) = &self.trxid_set {
             // 空集合是预扫描无命中的 sentinel，应拒绝所有记录
-            if trxids.is_empty() || !trxids.contains(record.trxid.as_str()) {
+            let id = if self.prescanned {
+                record.trxid.as_str()
+            } else {
+                record.transaction_id()
+            };
+            if !trxids.contains(id) {
                 return false;
             }
         }

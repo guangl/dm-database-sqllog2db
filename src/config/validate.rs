@@ -64,8 +64,10 @@ impl Config {
         crate::stats::config::validate_stats_time_range(&self.stats)
     }
 
-    fn validate_output_fields(&self) -> Result<()> {
-        if let Some(names) = self.output.as_ref().and_then(|o| o.fields.as_ref()) {
+    pub(crate) fn validate_output_fields(&self) -> Result<()> {
+        if let Some(output) = &self.output
+            && let Some(names) = &output.fields
+        {
             for name in names {
                 if !crate::pipeline::FIELD_NAMES.contains(&name.as_str()) {
                     return Err(Error::Config(ConfigError::InvalidValue {
@@ -77,6 +79,20 @@ impl Config {
                         ),
                     }));
                 }
+            }
+            let metrics = !matches!(self.exporter.active(), Some(super::exporter::ActiveExporter::Csv(csv)) if !csv.include_performance_metrics);
+            if !names.is_empty()
+                && !output.ordered_fields().iter().any(|field| {
+                    (*field != crate::pipeline::OutputField::NormalizedSql
+                        || self.replace_parameters.is_some())
+                        && (metrics || !field.is_metric())
+                })
+            {
+                return Err(ConfigError::InvalidValue {
+                    field: "output.fields".into(),
+                    value: format!("{names:?}"),
+                    reason: "no columns remain after applying replace_parameters and include_performance_metrics".into(),
+                }.into());
             }
         }
         Ok(())

@@ -9,6 +9,7 @@ mod sequential;
 #[path = "../../../tests/unit/application/engine/mod.rs"]
 mod tests;
 
+pub(crate) use self::prepare::check_logging_identity;
 use self::prepare::{merge_trxid_prescan, resolve_input_files};
 use self::progress::{Console, make_progress_bar};
 use self::report::{RunSummary, print_run_summary, write_error_log};
@@ -37,6 +38,7 @@ pub fn run(
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
     cfg.validate_filter_time_range()?;
+    cfg.validate_output_fields()?;
     let total_start = Instant::now();
     run_with_files(
         cfg,
@@ -58,9 +60,9 @@ pub(crate) fn run_with_files(
     log_files: Vec<PathBuf>,
     total_start: Instant,
 ) -> Result<ErrorStats> {
-    let (log_files, is_stdin_pipe) = resolve_input_files(cfg, log_files)?;
+    let (log_files, _spool) = resolve_input_files(cfg, log_files, interrupted)?;
     prepare::check_output_identity(cfg, &log_files)?;
-    let merged = merge_trxid_prescan(cfg, &log_files, is_stdin_pipe, quiet);
+    let merged = merge_trxid_prescan(cfg, &log_files);
     let final_cfg: &Config = merged.as_ref().unwrap_or(cfg);
     let mut pipeline = build_pipeline(final_cfg, merged.is_some());
     if range.from.is_some() || range.to.is_some() {
@@ -81,7 +83,7 @@ pub(crate) fn run_with_files(
         && let Some(error) = &final_cfg.error
         && let Some(file) = final_cfg.exporter.output_file()
     {
-        prepare::check_error_destination(error.file.as_ref(), file.as_ref())?;
+        prepare::check_destination("error.file", error.file.as_ref(), file.as_ref())?;
     }
     let error_file = write_error_log(final_cfg, &output.stats);
     if interrupted.load(Ordering::Acquire) {

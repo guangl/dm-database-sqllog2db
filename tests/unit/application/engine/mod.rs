@@ -485,7 +485,7 @@ fn test_two_group_transaction_filters_across_files() {
     ];
     for (source, expected) in cases {
         let cfg: Config = toml::from_str(source).unwrap();
-        let merged = super::prepare::merge_trxid_prescan(&cfg, &files, false, true);
+        let merged = super::prepare::merge_trxid_prescan(&cfg, &files);
         let pipeline = build_pipeline(merged.as_ref().unwrap_or(&cfg), merged.is_some());
         let mut actual = Vec::new();
         for path in &files {

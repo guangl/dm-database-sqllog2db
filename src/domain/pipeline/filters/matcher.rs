@@ -13,6 +13,7 @@ pub(super) enum Predicate {
     Tag(String),
     SqlContains(String),
     ExecIds(HashSet<i64>),
+    TransactionIds(HashSet<String>),
     RuntimeAtLeast(f32),
     RowCountAtLeast(u32),
 }
@@ -27,6 +28,7 @@ impl Predicate {
             Self::App(expected) => record.appname == *expected,
             Self::Tag(expected) => record.tag.as_deref() == Some(expected.as_str()),
             Self::SqlContains(expected) => record.sql.contains(expected),
+            Self::TransactionIds(ids) => ids.contains(record.transaction_id()),
             Self::ExecIds(ids) => !record.trxid.is_empty() && ids.contains(&record.exec_id),
             Self::RuntimeAtLeast(expected) => record.exectime >= *expected,
             Self::RowCountAtLeast(expected) => record.rowcount >= *expected,

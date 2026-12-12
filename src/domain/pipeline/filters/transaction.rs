@@ -24,6 +24,18 @@ impl TransactionFilters {
         Self { include, exclude }
     }
 
+    // Explicit IDs select the displayed value in every input family. Prescan
+    // retains the scoped key so vetoes only affect that same family.
+    pub(crate) fn for_prescan(feature: &FiltersFeature) -> Self {
+        let mut filters = Self::new(feature);
+        if !filters.include.is_empty()
+            && let Some(ids) = &feature.include.trxids
+        {
+            filters.include.push(Predicate::TransactionIds(ids.clone()));
+        }
+        filters
+    }
+
     pub(crate) fn includes(&self, record: &LogRecord) -> bool {
         self.include.is_empty() || self.include.iter().any(|f| f.matches(record))
     }

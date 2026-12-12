@@ -60,7 +60,7 @@ retention_days = 7
 
 ## [error]（可选）
 
-错误日志不能与输入文件或导出文件共用同一个文件，包括硬链接和符号链接。单独一个文件路径字段，记录源文件和解析器报告的错误，最多保留前 10,000 条。省略该段则不写错误日志。
+应用日志、解析错误日志和导出文件必须分别写入不同文件，也不能指向输入文件，包括硬链接和符号链接。解析错误日志记录源文件和解析器报告的错误，最多保留前 10,000 条。省略该段则不写错误日志。
 
 ```toml
 [error]
@@ -77,6 +77,8 @@ file = "export/errors.log"
 ## [replace_parameters]（可选）
 
 该段存在即启用参数替换，将日志中的 PARAMS 回填到 SQL 占位符，并在导出中增加 `normalized_sql` 列。省略该段时关闭替换，也不会输出该列。原始 `sql` 列保持不变。
+
+参数按从 0 开始的 `SEQNO` 排序。序号重复、缺号或新参数无法解析时，清除该会话中对应语句的旧参数，直到收到有效绑定。
 
 ```toml
 [replace_parameters]
@@ -145,7 +147,9 @@ sql = ["SELECT 1", "FROM DUAL"]
 
 驱动日志未提供执行 ID 时，`trx_id` 留空，事务条件逐条匹配。这些记录不会与显式执行 ID 为 `0` 的记录合并，也不会命中 `exec_ids = [0]`。
 
-stdin 无法预扫描，会输出警告并将 SQL / 指标条件降级为逐条匹配，不能保证整笔事务的保留或排除。
+传统 SQL 日志、JDBC 和 DM Provider 分别匹配事务。不同来源中相同的数字 ID 不会相互触发包含或排除条件，导出的 `trx_id` 仍保留原值。
+
+在 Unix 上，`run` 未找到输入文件且标准输入不是终端时，会先将标准输入分块写入临时文件，读到 EOF 后再解析和执行事务预扫描。请为临时目录预留相当于输入大小的可用空间。任务结束时自动删除临时文件。标准输入为空时会报错并保留原导出文件。
 
 ### 旧配置迁移
 
@@ -199,7 +203,7 @@ CSV 导出配置。
 file = "outputs/sqllog.csv"
 # 写入前删除并重建文件
 overwrite = true
-# 追加到已有文件，要求列名与顺序一致。使用旧版表头的 CSV 请另选输出文件
+# 追加到已有文件，要求列名与顺序一致。旧文件末行缺少换行符时，写入第一条新记录前自动补齐。使用旧版表头的 CSV 请另选输出文件
 append = false
 ```
 
@@ -207,7 +211,7 @@ append = false
 |------|------|--------|------|
 | `file` | String | *（必填）* | 输出 CSV 文件路径（不可为空） |
 | `overwrite` | bool | `true` | 写入前删除并重建文件 |
-| `append` | bool | `false` | 追加到已有文件，要求列名与顺序一致。使用旧版表头的 CSV 请另选输出文件 |
+| `append` | bool | `false` | 追加到已有文件，要求列名与顺序一致。旧文件末行缺少换行符时，写入第一条新记录前自动补齐。使用旧版表头的 CSV 请另选输出文件 |
 | `include_performance_metrics` | bool | `true` | 控制耗时、行数和执行 ID 的输出。设为 `false` 时也会省略 `exec_time_us` |
 
 **说明：** CSV 使用 1 MiB `BufWriter` + `itoa` 零分配整数格式化。`overwrite` 与 `append` 不能同时为 `false`（否则会静默截断已有文件），验证阶段会报错。列的投影与顺序由独立的 `[output]` 段控制（见下）。
@@ -228,7 +232,7 @@ fields = ["ts", "username", "sql", "exec_time_ms", "exec_time_us"]
 |------|------|--------|------|
 | `fields` | [String] | `null`（默认字段） | 要导出的字段名列表，按列表顺序输出；为空或省略则使用默认投影 |
 
-**可用字段名：** `ts`、`ep`、`sess_id`、`thrd_id`、`username`、`trx_id`、`statement`、`appname`、`client_ip`、`tag`、`sql`、`exec_time_ms`、`row_count`、`exec_id`、`normalized_sql`、`exec_time_us`。字段名在 `validate` 阶段校验，无效名称会导致校验失败。
+**可用字段名：** `ts`、`ep`、`sess_id`、`thrd_id`、`username`、`trx_id`、`statement`、`appname`、`client_ip`、`tag`、`sql`、`exec_time_ms`、`row_count`、`exec_id`、`normalized_sql`、`exec_time_us`。字段名在 `validate` 阶段校验。若字段名无效，或指定的字段被参数替换和性能指标开关全部移除，校验会在写文件前失败。
 
 开启 `EXECTIME_PREC_FLAG` 后，解析器逐条识别 `(ms)` 和 `(us)`，同一文件可以混用两种单位。`min_runtime_ms` 仍以毫秒为单位，例如阈值 `0.25` 可以匹配 `250(us)`。
 

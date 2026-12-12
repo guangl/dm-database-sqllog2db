@@ -9,7 +9,7 @@ use crate::infrastructure::io_diagnostic;
 use crate::model::LogRecord;
 use row::CsvRow;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub struct CsvExporter {
     path: PathBuf,
     write_mode: WriteMode,
     writer: Option<BufWriter<File>>,
+    needs_separator: bool,
     stats: ExportStats,
     row: CsvRow,
     pub(super) projection: Projection,
@@ -44,6 +45,7 @@ impl CsvExporter {
             path: path.as_ref().to_path_buf(),
             write_mode: WriteMode::Truncate,
             writer: None,
+            needs_separator: false,
             stats: ExportStats::new(),
             row: CsvRow::new(),
             projection: Projection::from_config(None, true),
@@ -136,6 +138,7 @@ impl Exporter for CsvExporter {
         let file_is_empty = file.metadata().map_or(true, |meta| meta.len() == 0);
 
         let header = self.build_header();
+        self.needs_separator = false;
         if append_mode && !file_is_empty {
             let mut existing = Vec::new();
             BufReader::new(&file)
@@ -150,7 +153,8 @@ impl Exporter for CsvExporter {
             if existing
                 .strip_suffix(b"\r\n")
                 .or_else(|| existing.strip_suffix(b"\n"))
-                != header.strip_suffix(b"\n")
+                .unwrap_or(&existing)
+                != &header[..header.len() - 1]
             {
                 return Err(Error::Export(ExportError::WriteFailed {
                     path: current_path,
@@ -159,6 +163,20 @@ impl Exporter for CsvExporter {
                             .into(),
                 }));
             }
+            // The final CSV row may have no line terminator. Defer the delimiter
+            // until a new row is actually exported.
+            let mut last = [0];
+            let mut reader = &file;
+            reader
+                .seek(SeekFrom::End(-1))
+                .and_then(|_| reader.read_exact(&mut last))
+                .map_err(|e| {
+                    Error::Export(ExportError::WriteFailed {
+                        path: current_path.clone(),
+                        reason: format!("read CSV tail failed: {}", io_diagnostic::describe(&e)),
+                    })
+                })?;
+            self.needs_separator = last[0] != b'\n';
         }
         let mut writer = BufWriter::with_capacity(1024 * 1024, file);
 
@@ -198,12 +216,17 @@ impl Exporter for CsvExporter {
         let bytes = self
             .row
             .encode(sqllog, normalized, &self.projection, include_pm);
-        writer.write_all(bytes).map_err(|e| {
-            Error::Export(ExportError::WriteFailed {
-                path: path.to_path_buf(),
-                reason: format!("write failed: {}", io_diagnostic::describe(&e)),
-            })
-        })?;
+        let separator: &[u8] = if self.needs_separator { b"\n" } else { b"" };
+        writer
+            .write_all(separator)
+            .and_then(|()| writer.write_all(bytes))
+            .map_err(|e| {
+                Error::Export(ExportError::WriteFailed {
+                    path: path.to_path_buf(),
+                    reason: format!("write failed: {}", io_diagnostic::describe(&e)),
+                })
+            })?;
+        self.needs_separator = false;
         self.stats.record_success();
         Ok(())
     }

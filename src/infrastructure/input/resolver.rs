@@ -34,28 +34,18 @@ impl InputFiles {
     pub(crate) fn finish(mut self, cfg: &Config) -> Vec<PathBuf> {
         self.paths.sort();
         self.paths.dedup();
-        let app_log = cfg
-            .logging
-            .as_ref()
-            .and_then(|log| log.file.as_ref())
-            .and_then(|path| std::fs::canonicalize(path).ok());
-        let error_log = cfg
-            .error
-            .as_ref()
-            .and_then(|log| destination(Path::new(&log.file)));
-        if app_log.is_some() || error_log.is_some() {
+        let diagnostics: Vec<_> = [
+            cfg.logging.as_ref().and_then(|log| log.file.as_deref()),
+            cfg.error.as_ref().map(|log| log.file.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| destination(Path::new(path)))
+        .collect();
+        if !diagnostics.is_empty() {
             self.paths.retain(|path| {
-                if app_log
-                    .as_ref()
-                    .is_some_and(|log| path.canonicalize().as_ref().ok() == Some(log))
-                {
-                    return false;
-                }
-                // Ignore the diagnostic entry during discovery, but keep explicit inputs
-                // and other names for the same file so the writer can reject conflicts.
-                error_log
-                    .as_ref()
-                    .is_none_or(|log| destination(path).as_ref() != Some(log))
+                // Keep explicitly named inputs and other aliases for identity checks.
+                destination(path).is_none_or(|name| !diagnostics.contains(&name))
                     || cfg
                         .sqllog
                         .inputs

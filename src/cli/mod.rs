@@ -54,10 +54,18 @@ pub fn run() -> i32 {
     0
 }
 
-fn dispatch() -> Result<CommandOutcome> {
-    use clap::{CommandFactory, Parser};
+fn install_interrupt_handler() -> Arc<AtomicBool> {
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let interrupted_flag = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || {
+        interrupted_flag.store(true, Ordering::Release);
+    })
+    .ok();
 
-    let cli = cli::opts::Cli::parse();
+    interrupted
+}
+
+fn init_command_logging(cli: &cli::opts::Cli) {
     let needs_simple_logging = !matches!(
         &cli.command,
         Some(cli::opts::Commands::Run { .. } | cli::opts::Commands::Stats { .. })
@@ -73,7 +81,13 @@ fn dispatch() -> Result<CommandOutcome> {
         };
         init_simple_logging(level);
     }
+}
 
+fn dispatch() -> Result<CommandOutcome> {
+    use clap::{CommandFactory, Parser};
+
+    let cli = cli::opts::Cli::parse();
+    init_command_logging(&cli);
     match cli.command {
         Some(cli::opts::Commands::Init {
             output,
@@ -99,24 +113,19 @@ fn dispatch() -> Result<CommandOutcome> {
                 "--to",
             )?;
             cfg.validate()?;
+            let started = std::time::Instant::now();
+            let pf = preflight::check(&cfg);
+            engine::check_logging_identity(&cfg, &pf.files, true)?;
 
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
             info!("Application started");
             info!("Configuration validation passed");
 
-            let started = std::time::Instant::now();
-            let pf = preflight::check(&cfg);
             if pf.print_and_check() {
                 return Ok(CommandOutcome::Finished(EXIT_FATAL));
             }
 
-            let interrupted = Arc::new(AtomicBool::new(false));
-            let interrupted_flag = Arc::clone(&interrupted);
-            ctrlc::set_handler(move || {
-                interrupted_flag.store(true, Ordering::Release);
-            })
-            .ok();
-
+            let interrupted = install_interrupt_handler();
             let stats = engine::run_with_files(
                 &cfg,
                 cli.quiet,
@@ -145,6 +154,13 @@ fn dispatch() -> Result<CommandOutcome> {
         }) => {
             let (mut cfg, range) = runtime::load_source(source)?;
             cfg.validate_for_stats()?;
+            if cfg.logging.as_ref().is_some_and(|log| log.file.is_some()) {
+                engine::check_logging_identity(
+                    &cfg,
+                    &crate::input::configured_files(&cfg)?,
+                    false,
+                )?;
+            }
             init_config_logging(&mut cfg, cli.verbose, cli.quiet)?;
             cli::stats::handle_stats_with_detail(
                 &cfg,

@@ -4,41 +4,68 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::input::open_log_file;
 use crate::pipeline::filters::transaction::TransactionFilters;
-use log::{info, warn};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-/// 解析输入文件列表并检测 stdin pipe 模式。
-/// 返回 `(log_files, is_stdin_pipe)`。当无文件且非 Unix stdin pipe 时返回错误。
+/// The parser adapters reopen their path for detection and parsing. Keep the
+/// spool alive until all iterators (including any prescan) have been dropped.
 pub(super) fn resolve_input_files(
     cfg: &Config,
     log_files: Vec<PathBuf>,
-) -> Result<(Vec<PathBuf>, bool)> {
-    // Stdin pipe mode: fall back when no log files found AND stdin is not a terminal.
-    // /dev/stdin is Unix-only; skip pipe mode on Windows.
-    #[cfg(target_os = "windows")]
-    let is_stdin_pipe = false;
-    #[cfg(not(target_os = "windows"))]
-    let is_stdin_pipe = log_files.is_empty() && !std::io::stdin().is_terminal();
-    let log_files = if is_stdin_pipe {
-        info!("No log files found, reading from stdin (pipe mode)");
-        vec![PathBuf::from("/dev/stdin")]
-    } else if log_files.is_empty() {
-        // On Windows, if stdin is piped but no files found, warn the user that stdin
-        // pipe mode is not supported on this platform.
-        #[cfg(target_os = "windows")]
-        if !std::io::stdin().is_terminal() {
-            warn!("Stdin pipe mode is not supported on Windows. No log files found.");
+    interrupted: &std::sync::atomic::AtomicBool,
+) -> Result<(Vec<PathBuf>, Option<tempfile::NamedTempFile>)> {
+    use std::io::{Read, Write};
+    if !log_files.is_empty() {
+        return Ok((log_files, None));
+    }
+    if cfg!(unix) && !std::io::stdin().is_terminal() {
+        check_output_identity(cfg, &[PathBuf::from("/dev/stdin")])?;
+        let mut spool = tempfile::NamedTempFile::new()?;
+        let mut input = std::io::stdin().lock();
+        let mut buffer = [0; 8192];
+        loop {
+            if interrupted.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(crate::error::Error::Interrupted);
+            }
+            match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => spool.write_all(&buffer[..n])?,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
         }
-        return Err(crate::error::Error::Parser(
-            crate::error::ParserError::NoFilesFound {
-                inputs: cfg.sqllog.inputs.clone(),
-            },
-        ));
-    } else {
-        log_files
+        if spool.as_file().metadata()?.len() > 0 {
+            return Ok((vec![spool.path().to_owned()], Some(spool)));
+        }
+    }
+    Err(crate::error::ParserError::NoFilesFound {
+        inputs: cfg.sqllog.inputs.clone(),
+    }
+    .into())
+}
+
+pub(crate) fn check_logging_identity(
+    cfg: &Config,
+    inputs: &[PathBuf],
+    exporting: bool,
+) -> Result<()> {
+    let Some(file) = cfg.logging.as_ref().and_then(|log| log.file.as_deref()) else {
+        return Ok(());
     };
-    Ok((log_files, is_stdin_pipe))
+    let path = Path::new(file);
+    check_inputs(path, "logging.file", inputs)?;
+    if exporting {
+        if inputs.is_empty() && cfg!(unix) && !std::io::stdin().is_terminal() {
+            check_inputs(path, "logging.file", &[PathBuf::from("/dev/stdin")])?;
+        }
+        if let Some(output) = cfg.exporter.output_file() {
+            check_destination("logging.file", path, Path::new(output))?;
+        }
+        if let Some(error) = &cfg.error {
+            check_destination("logging.file", path, Path::new(&error.file))?;
+        }
+    }
+    Ok(())
 }
 
 /// Reject output aliases before opening a truncating or appending writer.
@@ -46,26 +73,27 @@ pub(super) fn check_output_identity(cfg: &Config, inputs: &[PathBuf]) -> Result<
     let Some(output) = cfg.exporter.output_file().map(Path::new) else {
         return Ok(());
     };
+    check_logging_identity(cfg, inputs, true)?;
     check_inputs(output, "exporter.file", inputs)?;
     if let Some(error) = &cfg.error {
         let path = Path::new(&error.file);
         check_inputs(path, "error.file", inputs)?;
-        check_error_destination(path, output)?;
+        check_destination("error.file", path, output)?;
     }
     Ok(())
 }
 
 // Compare future destinations via their parents too, e.g. out.csv and ./out.csv.
-pub(super) fn check_error_destination(path: &Path, output: &Path) -> Result<()> {
+pub(super) fn check_destination(field: &str, path: &Path, output: &Path) -> Result<()> {
     use crate::input::destination;
     if path == output
         || destination(path).is_some_and(|p| Some(p) == destination(output))
         || (path.try_exists()? && find_alias(output, std::slice::from_ref(&path))?.is_some())
     {
         return Err(crate::error::ConfigError::InvalidValue {
-            field: "error.file".into(),
+            field: field.into(),
             value: path.display().to_string(),
-            reason: format!("error log refers to export file '{}'", output.display()),
+            reason: format!("log destination conflicts with file '{}'", output.display()),
         }
         .into());
     }
@@ -112,34 +140,16 @@ fn find_alias<'a, P: AsRef<Path>>(output: &Path, inputs: &'a [P]) -> Result<Opti
 }
 
 /// 在有事务级过滤器时执行预扫描并合并 trxid，返回合并后的 Config。
-/// `None` = 无需预扫描（无事务过滤器，或 stdin pipe 降级）；`Some` = 已合并 trxid 的新 Config。
-pub(super) fn merge_trxid_prescan(
-    cfg: &Config,
-    log_files: &[PathBuf],
-    is_stdin_pipe: bool,
-    quiet: bool,
-) -> Option<Config> {
+/// `None` = 无需预扫描（无事务过滤器）；`Some` = 已合并 trxid 的新 Config。
+pub(super) fn merge_trxid_prescan(cfg: &Config, log_files: &[PathBuf]) -> Option<Config> {
     let filters = cfg
         .filter
         .as_ref()
         .filter(|f| f.has_transaction_filters())?;
-    if is_stdin_pipe {
-        warn!(
-            "Transaction-level filters are configured but stdin pipe mode \
-             cannot pre-scan for transaction IDs. Degrading to per-record matching \
-             (transaction integrity not guaranteed)."
-        );
-        if !quiet {
-            eprintln!(
-                "[WARN] Transaction-level filters with stdin: pre-scan disabled, \
-                 degrading to per-record matching."
-            );
-        }
-        return None;
-    }
-
-    let matches =
-        scan_for_trxids_by_transaction_filters(log_files, &TransactionFilters::new(filters));
+    let matches = scan_for_trxids_by_transaction_filters(
+        log_files,
+        &TransactionFilters::for_prescan(filters),
+    );
     let mut final_cfg = cfg.clone();
     let merged = final_cfg.filter.as_mut()?;
     merged.merge_found_trxids(matches.included.into_iter().collect());

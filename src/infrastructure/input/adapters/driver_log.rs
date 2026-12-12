@@ -43,7 +43,10 @@ fn jdbc_to_model(event: JdbcEvent) -> LogRecord {
         sess_id: session_id,
         thrd_id: event.tid.map_or_else(String::new, |id| id.to_string()),
         username: String::new(),
-        trxid: event.exec_id.map(|id| id.to_string()).unwrap_or_default(),
+        trxid: event
+            .exec_id
+            .map(|id| format!("{}{id}", crate::model::JDBC_PREFIX))
+            .unwrap_or_default(),
         statement: event.method,
         appname: "dm-jdbc".to_owned(),
         client_ip: String::new(),
@@ -75,7 +78,10 @@ fn provider_to_model(event: dm_database_driver_log::DmProviderEvent) -> LogRecor
         sess_id: session_id,
         thrd_id: event.tid.map_or_else(String::new, |id| id.to_string()),
         username: String::new(),
-        trxid: event.exec_id.map(|id| id.to_string()).unwrap_or_default(),
+        trxid: event
+            .exec_id
+            .map(|id| format!("{}{id}", crate::model::PROVIDER_PREFIX))
+            .unwrap_or_default(),
         statement: event.method,
         appname: "dm-provider".to_owned(),
         client_ip: String::new(),
