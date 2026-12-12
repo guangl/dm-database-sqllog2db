@@ -25,7 +25,7 @@ pub struct LogRecord {
     pub thrd_id: String,
     /// Database user, when available.
     pub username: String,
-    /// Transaction or source execution identifier.
+    /// Transaction or source execution identifier. Empty when unavailable.
     pub trxid: String,
     /// Statement or method identifier.
     pub statement: String,

@@ -36,6 +36,7 @@ pub fn run(
     verbose: bool,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
+    cfg.validate_filter_time_range()?;
     let total_start = Instant::now();
     run_with_files(
         cfg,
@@ -61,7 +62,7 @@ pub(crate) fn run_with_files(
     prepare::check_output_identity(cfg, &log_files)?;
     let merged = merge_trxid_prescan(cfg, &log_files, is_stdin_pipe, quiet);
     let final_cfg: &Config = merged.as_ref().unwrap_or(cfg);
-    let mut pipeline = build_pipeline(final_cfg);
+    let mut pipeline = build_pipeline(final_cfg, merged.is_some());
     if range.from.is_some() || range.to.is_some() {
         pipeline.add(Box::new(range));
     }
@@ -74,6 +75,13 @@ pub(crate) fn run_with_files(
     let output = run_sequential(final_cfg, &pipeline, &log_files, &console, interrupted)?;
     if let Some(pb) = &pb {
         pb.finish_and_clear();
+    }
+    // A dangling symlink or case-insensitive alias may resolve only after export.
+    if !output.stats.parse_error_records.is_empty()
+        && let Some(error) = &final_cfg.error
+        && let Some(file) = final_cfg.exporter.output_file()
+    {
+        prepare::check_error_destination(error.file.as_ref(), file.as_ref())?;
     }
     let error_file = write_error_log(final_cfg, &output.stats);
     if interrupted.load(Ordering::Acquire) {

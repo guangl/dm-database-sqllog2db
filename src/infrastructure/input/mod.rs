@@ -16,7 +16,7 @@ mod prefetch;
 mod resolver;
 
 pub(crate) use error::InputParseError;
-pub(crate) use resolver::{InputFiles, configured_files};
+pub(crate) use resolver::{InputFiles, configured_files, destination};
 
 use crate::model::LogRecord;
 use std::fs::File;

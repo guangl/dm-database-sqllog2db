@@ -3458,3 +3458,146 @@ fn regression_export_rejects_input_file_aliases() {
         }
     }
 }
+
+#[test]
+fn error_log_must_not_overwrite_input_or_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.log");
+    let export = dir.path().join("out.csv");
+    write_test_log(&input, 2);
+    let original = format!("bad line\n{}", std::fs::read_to_string(&input).unwrap());
+    std::fs::write(&input, &original).unwrap();
+    let hard = dir.path().join("hard.log");
+    std::fs::hard_link(&input, &hard).unwrap();
+    let check = |path: &std::path::Path| {
+        let mut cfg = make_run_config(&input, &export);
+        cfg.error = Some(dm_database_sqllog2db::config::ErrorLogConfig {
+            file: path.display().to_string(),
+        });
+        let err = handle_run(&cfg, true, false, &Arc::default()).unwrap_err();
+        assert!(err.to_string().contains("error.file"), "{err}");
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+    };
+    for path in [&input, &hard, &export] {
+        check(path);
+        assert!(!export.exists());
+    }
+    std::fs::write(&export, "preserve").unwrap();
+    let alias = dir.path().join("alias.log");
+    std::fs::hard_link(&export, &alias).unwrap();
+    check(&alias);
+    assert_eq!(std::fs::read(&export).unwrap(), b"preserve");
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_error_symlink_cannot_truncate_new_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.log");
+    let export = dir.path().join("out.csv");
+    let link = dir.path().join("errors.log");
+    std::os::unix::fs::symlink(&export, &link).unwrap();
+    write_test_log(&input, 1);
+    let data = std::fs::read_to_string(&input).unwrap();
+    std::fs::write(&input, format!("bad line\n{data}")).unwrap();
+    let mut cfg = make_run_config(&input, &export);
+    cfg.error = Some(dm_database_sqllog2db::config::ErrorLogConfig {
+        file: link.display().to_string(),
+    });
+    let err = handle_run(&cfg, true, false, &Arc::default()).unwrap_err();
+    assert!(err.to_string().contains("error.file"), "{err}");
+    assert!(std::fs::read_to_string(export).unwrap().contains("SELECT"));
+}
+
+#[cfg(feature = "driver-jdbc")]
+#[test]
+fn jdbc_missing_execution_ids_are_filtered_individually() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("driver.log");
+    let export = dir.path().join("out.csv");
+    let line = |conn, time, suffix: &str| {
+        format!(
+            "[INFO - 2026-09-16 17:45:19.763] tid:119 - [worker] {{ conn-{conn}, pstmt-854 }} executeQuery(): rs-2216; [USED TIME]: {time}.5ms;{suffix}\n"
+        )
+    };
+    std::fs::write(
+        &input,
+        line(1, 1, "") + &line(9, 9, "") + &line(3, 1, " [EXEC_ID]: 0;"),
+    )
+    .unwrap();
+    let mut cfg = make_run_config(&input, &export);
+    for (filter, expected) in [
+        ("[include]\nmin_runtime_ms=5.0", vec![9]),
+        ("[exclude]\nmin_runtime_ms=5.0", vec![1, 3]),
+        ("[include]\nexec_ids=[0]", vec![3]),
+        ("[include]\ntrxids=['0']", vec![3]),
+        (
+            "[include]\nmin_runtime_ms=5.0\n[exclude]\nsessions=['9']",
+            vec![],
+        ),
+    ] {
+        cfg.filter = Some(toml::from_str(filter).unwrap());
+        handle_run(&cfg, true, false, &Arc::default()).unwrap();
+        let csv = std::fs::read_to_string(&export).unwrap();
+        let actual: Vec<_> = [1, 9, 3]
+            .into_iter()
+            .filter(|id| csv.contains(&format!("conn-{id},")))
+            .collect();
+        assert_eq!(actual, expected, "{filter}: {csv}");
+    }
+}
+
+#[test]
+fn invalid_filter_bounds_fail_before_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.log");
+    let export = dir.path().join("out.csv");
+    write_test_log(&input, 2);
+    let mut cfg = make_run_config(&input, &export);
+    for bounds in [
+        "start_ts='2025-02-30'",
+        "end_ts='2025-01-15 24:00:00'",
+        "start_ts='2025-02-01'\nend_ts='2025-01-31'",
+    ] {
+        cfg.filter = Some(toml::from_str(&format!("[include]\n{bounds}")).unwrap());
+        assert!(
+            cfg.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("filter.include.")
+        );
+        assert!(handle_run(&cfg, true, false, &Arc::default()).is_err());
+        assert!(!export.exists());
+    }
+    cfg.filter = Some(
+        toml::from_str("[include]\nstart_ts='2025-01-15 10:30:28'\nend_ts='2025-01-15'").unwrap(),
+    );
+    cfg.validate().unwrap();
+    assert_eq!(
+        handle_run(&cfg, true, false, &Arc::default())
+            .unwrap()
+            .records_exported,
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_scan_skips_error_log_but_rejects_alias_to_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.log");
+    let errors = dir.path().join("errors.log");
+    let export = dir.path().join("out.csv");
+    write_test_log(&input, 2);
+    let mut cfg = make_run_config(dir.path(), &export);
+    cfg.error = Some(dm_database_sqllog2db::config::ErrorLogConfig {
+        file: errors.display().to_string(),
+    });
+    std::fs::write(&errors, "previous error").unwrap();
+    let stats = handle_run(&cfg, true, false, &Arc::default()).unwrap();
+    assert_eq!((stats.records_exported, stats.parse_errors), (2, 0));
+    std::fs::remove_file(&errors).unwrap();
+    std::os::unix::fs::symlink(&input, &errors).unwrap();
+    let err = handle_run(&cfg, true, false, &Arc::default()).unwrap_err();
+    assert!(err.to_string().contains("error.file"), "{err}");
+}

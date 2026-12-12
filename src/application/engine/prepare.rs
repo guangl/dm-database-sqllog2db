@@ -46,10 +46,49 @@ pub(super) fn check_output_identity(cfg: &Config, inputs: &[PathBuf]) -> Result<
     let Some(output) = cfg.exporter.output_file().map(Path::new) else {
         return Ok(());
     };
+    check_inputs(output, "exporter.file", inputs)?;
+    if let Some(error) = &cfg.error {
+        let path = Path::new(&error.file);
+        check_inputs(path, "error.file", inputs)?;
+        check_error_destination(path, output)?;
+    }
+    Ok(())
+}
+
+// Compare future destinations via their parents too, e.g. out.csv and ./out.csv.
+pub(super) fn check_error_destination(path: &Path, output: &Path) -> Result<()> {
+    use crate::input::destination;
+    if path == output
+        || destination(path).is_some_and(|p| Some(p) == destination(output))
+        || (path.try_exists()? && find_alias(output, std::slice::from_ref(&path))?.is_some())
+    {
+        return Err(crate::error::ConfigError::InvalidValue {
+            field: "error.file".into(),
+            value: path.display().to_string(),
+            reason: format!("error log refers to export file '{}'", output.display()),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn check_inputs(output: &Path, field: &str, inputs: &[PathBuf]) -> Result<()> {
+    if let Some(input) = find_alias(output, inputs)? {
+        return Err(crate::error::ConfigError::InvalidValue {
+            field: field.into(),
+            value: output.display().to_string(),
+            reason: format!("output refers to input file '{}'", input.display()),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn find_alias<'a, P: AsRef<Path>>(output: &Path, inputs: &'a [P]) -> Result<Option<&'a Path>> {
     let metadata = match std::fs::metadata(output) {
         Ok(metadata) if metadata.is_file() => metadata,
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     #[cfg(unix)]
@@ -65,16 +104,11 @@ pub(super) fn check_output_identity(cfg: &Config, inputs: &[PathBuf]) -> Result<
         move |input: &Path| same_file::Handle::from_path(input).map(|other| other == handle)
     };
     for input in inputs {
-        if same_as_output(input)? {
-            return Err(crate::error::ConfigError::InvalidValue {
-                field: "exporter.file".into(),
-                value: output.display().to_string(),
-                reason: format!("output refers to input file '{}'", input.display()),
-            }
-            .into());
+        if same_as_output(input.as_ref())? {
+            return Ok(Some(input.as_ref()));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// 在有事务级过滤器时执行预扫描并合并 trxid，返回合并后的 Config。
@@ -112,8 +146,6 @@ pub(super) fn merge_trxid_prescan(
     if let Some(ids) = &mut merged.include.trxids {
         ids.retain(|id| !matches.excluded.contains(id));
     }
-    merged.include.clear_transaction_filters();
-    merged.exclude.clear_transaction_filters();
     Some(final_cfg)
 }
 
@@ -153,6 +185,7 @@ fn scan_file(path: &Path, filters: &TransactionFilters, matches: &mut Transactio
     };
     for result in records {
         match result {
+            Ok(record) if record.trxid.is_empty() => {}
             Ok(record) => {
                 if filters.includes(&record) {
                     matches.included.insert(record.trxid.clone());

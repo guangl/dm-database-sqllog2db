@@ -5,6 +5,17 @@ use crate::infrastructure::io_diagnostic;
 use log::{debug, info, warn};
 use std::path::{Path, PathBuf};
 
+/// Resolve the parent without following a final symlink or requiring the file to exist.
+pub(crate) fn destination(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    Some(parent.canonicalize().ok()?.join(path.file_name()?))
+}
+
 /// Accumulate matches per input so preflight can report every invalid or empty path.
 #[derive(Default)]
 pub(crate) struct InputFiles {
@@ -23,19 +34,33 @@ impl InputFiles {
     pub(crate) fn finish(mut self, cfg: &Config) -> Vec<PathBuf> {
         self.paths.sort();
         self.paths.dedup();
-        let diagnostic_files: Vec<_> = [
-            cfg.logging.as_ref().and_then(|log| log.file.as_ref()),
-            cfg.error.as_ref().map(|log| &log.file),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|path| std::fs::canonicalize(path).ok())
-        .collect();
-        if !diagnostic_files.is_empty() {
+        let app_log = cfg
+            .logging
+            .as_ref()
+            .and_then(|log| log.file.as_ref())
+            .and_then(|path| std::fs::canonicalize(path).ok());
+        let error_log = cfg
+            .error
+            .as_ref()
+            .and_then(|log| destination(Path::new(&log.file)));
+        if app_log.is_some() || error_log.is_some() {
             self.paths.retain(|path| {
-                !path
-                    .canonicalize()
-                    .is_ok_and(|p| diagnostic_files.contains(&p))
+                if app_log
+                    .as_ref()
+                    .is_some_and(|log| path.canonicalize().as_ref().ok() == Some(log))
+                {
+                    return false;
+                }
+                // Ignore the diagnostic entry during discovery, but keep explicit inputs
+                // and other names for the same file so the writer can reject conflicts.
+                error_log
+                    .as_ref()
+                    .is_none_or(|log| destination(path).as_ref() != Some(log))
+                    || cfg
+                        .sqllog
+                        .inputs
+                        .iter()
+                        .any(|input| Path::new(input) == path)
             });
         }
         self.paths

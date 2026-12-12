@@ -14,6 +14,7 @@ impl Config {
         self.exporter.validate()?;
         self.sqllog.validate()?;
         self.validate_output_fields()?;
+        self.validate_filter_time_range()?;
         self.validate_stats_time_fields()?;
         self.validate_error_log()?;
         Ok(())
@@ -31,6 +32,18 @@ impl Config {
         self.sqllog.validate()?;
         self.validate_stats_time_fields()?;
         self.validate_error_log()?;
+        Ok(())
+    }
+
+    pub(crate) fn validate_filter_time_range(&self) -> Result<()> {
+        if let Some(filter) = &self.filter {
+            crate::domain::time_range::validate_bounds(
+                filter.include.start_ts.as_deref(),
+                filter.include.end_ts.as_deref(),
+                "filter.include.start_ts",
+                "filter.include.end_ts",
+            )?;
+        }
         Ok(())
     }
 

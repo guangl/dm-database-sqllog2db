@@ -27,7 +27,7 @@ impl Predicate {
             Self::App(expected) => record.appname == *expected,
             Self::Tag(expected) => record.tag.as_deref() == Some(expected.as_str()),
             Self::SqlContains(expected) => record.sql.contains(expected),
-            Self::ExecIds(ids) => ids.contains(&record.exec_id),
+            Self::ExecIds(ids) => !record.trxid.is_empty() && ids.contains(&record.exec_id),
             Self::RuntimeAtLeast(expected) => record.exectime >= *expected,
             Self::RowCountAtLeast(expected) => record.rowcount >= *expected,
         }

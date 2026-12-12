@@ -5,18 +5,21 @@ use crate::model::LogRecord;
 use crate::pipeline::{FiltersFeature, LogProcessor, Pipeline};
 use std::collections::HashSet;
 
-pub(crate) fn build_pipeline(cfg: &Config) -> Pipeline {
+pub(crate) fn build_pipeline(cfg: &Config, prescanned: bool) -> Pipeline {
     let mut pipeline = Pipeline::new();
     if let Some(f) = cfg.filter.as_ref()
         && (f.include.has_filters() || f.exclude.has_filters() || f.has_transaction_filters())
     {
-        pipeline.add(Box::new(FilterProcessor::from_feature(f)));
+        let mut processor = FilterProcessor::from_feature(f);
+        processor.prescanned = prescanned;
+        pipeline.add(Box::new(processor));
     }
     pipeline
 }
 
 struct FilterProcessor {
     range: TimeRange,
+    prescanned: bool,
     transactions: super::transaction::TransactionFilters,
     include_groups: Vec<Vec<Predicate>>,
     exclude_groups: Vec<Vec<Predicate>>,
@@ -95,6 +98,7 @@ impl FilterProcessor {
                 from: f.include.start_ts.clone(),
                 to: f.include.end_ts.clone(),
             },
+            prescanned: false,
             transactions: super::transaction::TransactionFilters::new(f),
             include_groups,
             exclude_groups,
@@ -110,9 +114,13 @@ impl LogProcessor for FilterProcessor {
     }
 
     fn process_with_meta(&self, record: &LogRecord) -> bool {
-        if !self.range.contains(&record.ts)
-            || !self.transactions.includes(record)
-            || self.transactions.excludes(record)
+        if !self.range.contains(&record.ts) {
+            return false;
+        }
+        // A missing ID cannot join the prescan set. Evaluate only this event.
+        let unkeyed = self.prescanned && record.trxid.is_empty();
+        if (!self.prescanned || unkeyed)
+            && (!self.transactions.includes(record) || self.transactions.excludes(record))
         {
             return false;
         }
@@ -133,7 +141,7 @@ impl LogProcessor for FilterProcessor {
             }
         }
 
-        if let Some(trxids) = &self.trxid_set {
+        if !unkeyed && let Some(trxids) = &self.trxid_set {
             // 空集合是预扫描无命中的 sentinel，应拒绝所有记录
             if trxids.is_empty() || !trxids.contains(record.trxid.as_str()) {
                 return false;

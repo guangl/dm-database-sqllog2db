@@ -60,7 +60,7 @@ retention_days = 7
 
 ## [error]（可选）
 
-解析错误日志。单独一个文件路径字段，记录源文件和解析器报告的错误，最多保留前 10,000 条。省略该段则不写错误日志。
+错误日志不能与输入文件或导出文件共用同一个文件，包括硬链接和符号链接。单独一个文件路径字段，记录源文件和解析器报告的错误，最多保留前 10,000 条。省略该段则不写错误日志。
 
 ```toml
 [error]
@@ -124,7 +124,7 @@ sql = ["SELECT 1", "FROM DUAL"]
 | `threads` | [String] | 两组 | 线程 ID |
 | `apps` | [String] | 两组 | 应用名 |
 | `tags` | [String] | 两组 | 日志标签，如 `SEL`、`INS`、`UPD`、`DEL`、`SET`、`OTH`、`ORA`，不带方括号 |
-| `start_ts` | String | include | 时间闭区间下界，`YYYY-MM-DD HH:MM:SS` |
+| `start_ts` | String | include | 时间闭区间下界，`YYYY-MM-DD` 或 `YYYY-MM-DD HH:MM:SS` |
 | `end_ts` | String | include | 时间闭区间上界，格式同上 |
 | `trxids` | [String] | include | 事务 ID 列表 |
 
@@ -142,6 +142,8 @@ sql = ["SELECT 1", "FROM DUAL"]
 | `min_row_count` | u32 | 影响行数 ≥ 阈值（0 匹配所有记录） |
 
 事务条件需要额外一遍预扫描。没有 include 事务条件时，从全部事务中排除；有 include 事务条件时，从命中事务中排除。显式 `include.trxids` 与预扫描选中 ID 取并集，但仍受事务排除约束。选中的事务还要经过上述记录条件，因此配置记录条件后，导出结果可能只包含事务的部分记录。
+
+驱动日志未提供执行 ID 时，`trx_id` 留空，事务条件逐条匹配。这些记录不会与显式执行 ID 为 `0` 的记录合并，也不会命中 `exec_ids = [0]`。
 
 stdin 无法预扫描，会输出警告并将 SQL / 指标条件降级为逐条匹配，不能保证整笔事务的保留或排除。
 

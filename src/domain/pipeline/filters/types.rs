@@ -42,13 +42,6 @@ impl IncludeFilters {
             || self.sql.as_ref().is_some_and(|v| !v.is_empty())
     }
 
-    pub(crate) fn clear_transaction_filters(&mut self) {
-        self.exec_ids = None;
-        self.min_runtime_ms = None;
-        self.min_row_count = None;
-        self.sql = None;
-    }
-
     #[must_use]
     pub fn has_filters(&self) -> bool {
         self.users.as_ref().is_some_and(|v| !v.is_empty())
@@ -87,13 +80,6 @@ impl ExcludeFilters {
             || self.min_runtime_ms.is_some()
             || self.min_row_count.is_some()
             || self.sql.as_ref().is_some_and(|v| !v.is_empty())
-    }
-
-    pub(crate) fn clear_transaction_filters(&mut self) {
-        self.exec_ids = None;
-        self.min_runtime_ms = None;
-        self.min_row_count = None;
-        self.sql = None;
     }
 
     #[must_use]

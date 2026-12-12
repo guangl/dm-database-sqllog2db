@@ -37,7 +37,7 @@ fn transaction_conditions_apply_per_record_without_prescan() {
     "#,
     )
     .unwrap();
-    let pipeline = build_pipeline(&cfg);
+    let pipeline = build_pipeline(&cfg, false);
     assert!(!pipeline.is_empty());
     let mut record = make_record("U", "127.0.0.1", "1", Some("SEL"));
     assert!(pipeline.run_with_meta(&record));
@@ -61,7 +61,7 @@ fn execution_ids_are_alternatives_to_other_transaction_conditions() {
         "#,
     )
     .unwrap();
-    let pipeline = build_pipeline(&cfg);
+    let pipeline = build_pipeline(&cfg, false);
     let mut record = make_record("U", "127.0.0.1", "1", None);
     for (id, runtime, sql, expected) in [
         (56, 1.0, "SELECT 1", true),
