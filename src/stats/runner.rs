@@ -1,8 +1,9 @@
 use super::aggregate::{self, StatsAccumulator};
-use super::config::{RankBy, validate_stats_time_range};
+use super::config::{RankBy, StatsConfig};
 use crate::config::Config;
 use crate::error::{Error, ErrorStats, ParserError, Result};
 use std::borrow::Cow;
+use std::path::PathBuf;
 
 /// 执行统计分析：流式扫描日志文件，按调用次数和 P95 耗时列出 SQL 模式。
 ///
@@ -12,34 +13,46 @@ use std::borrow::Cow;
 ///
 /// 时间范围非法或未找到任何日志文件时返回错误。
 pub fn run_stats(cfg: &Config, top_n: u32) -> Result<()> {
-    run_stats_with_detail(cfg, top_n, false, RankBy::Count, 1)
+    let mut options = cfg.stats.clone();
+    options.top = Some(top_n);
+    options.validate()?;
+    let files = stats_files(cfg, None)?;
+    run_stats_with_detail(&files, &options, false, RankBy::Count, 1);
+    Ok(())
 }
 
-pub(crate) fn run_stats_with_detail(
+pub(crate) fn stats_files(
     cfg: &Config,
-    top_n: u32,
-    verbose: bool,
-    rank_by: RankBy,
-    min_calls: u64,
-) -> Result<()> {
-    debug_assert!(top_n >= 1, "top_n must be >= 1");
-    validate_stats_time_range(&cfg.stats)?;
-    let log_files = crate::input::configured_files(cfg)?;
+    config_path: Option<&std::path::Path>,
+) -> Result<Vec<PathBuf>> {
+    let log_files = crate::input::configured_files(cfg, crate::input::Purpose::Stats, config_path)?;
     if log_files.is_empty() {
         return Err(Error::Parser(ParserError::NoFilesFound {
             inputs: cfg.sqllog.inputs.clone(),
         }));
     }
-    let show_slow = verbose || matches!(rank_by, RankBy::TotalTime);
-    let mut accumulator = StatsAccumulator::for_report(
-        top_n,
-        cfg.stats.from.clone(),
-        cfg.stats.to.clone(),
-        show_slow,
+    Ok(log_files)
+}
+
+pub(crate) fn run_stats_with_detail(
+    log_files: &[PathBuf],
+    options: &StatsConfig,
+    verbose: bool,
+    rank_by: RankBy,
+    min_calls: u64,
+) {
+    let top_n = options.top.unwrap_or(20);
+    log::info!(
+        "stats: top={top_n} from={:?} to={:?}",
+        options.from,
+        options.to
     );
+    let show_slow = verbose || matches!(rank_by, RankBy::TotalTime);
+    let mut accumulator =
+        StatsAccumulator::for_report(top_n, options.from.clone(), options.to.clone(), show_slow);
     let mut errors = ErrorStats::default();
     let opened = crate::scanner::scan_files(
-        &log_files,
+        log_files,
         &mut |idx, record, source_us| {
             accumulator.update_from(record, verbose.then_some(idx), source_us);
         },
@@ -62,7 +75,7 @@ pub(crate) fn run_stats_with_detail(
         println!("已打开 {opened} 个文件，{reason}{failures}。");
     } else {
         if show_slow {
-            print_slow_sql(&results.slow, &log_files);
+            print_slow_sql(&results.slow, log_files);
         }
         let mut approximate_p95 = print_pattern_stats(&results, rank_by, min_calls, verbose);
         if matches!(rank_by, RankBy::Count) {
@@ -78,7 +91,6 @@ pub(crate) fn run_stats_with_detail(
             println!("耗时统计已跳过 {missing_timing} 条缺少有效执行耗时的 [ORA] 记录。");
         }
     }
-    Ok(())
 }
 
 /// 截断过长 SQL 文本并压平换行，便于单行展示。

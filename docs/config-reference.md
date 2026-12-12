@@ -30,7 +30,9 @@ inputs = ["sqllogs"]
 |------|------|--------|------|
 | `inputs` | [String] | *（必填）* | 输入路径数组，支持目录、单文件或 glob 模式（如 `./logs/2025-*.log`） |
 
-**说明：** 自动化脚本中建议使用绝对路径。相对路径从当前工作目录解析。目录条目递归查找 `.log` 文件，结果按路径排序保证确定性顺序。旧版 `path = "..."` 字段已在 v1.12 移除，请迁移为 `inputs = ["..."]`。
+**说明：** 自动化脚本中建议使用绝对路径。相对路径从当前工作目录解析。目录条目递归查找 `.log` 文件。结果按路径排序，同一文件的多个路径（含软链接和硬链接）只处理一次。已存在的文件名含方括号时，优先按原名读取。旧版 `path = "..."` 字段已在 v1.12 移除，请迁移为 `inputs = ["..."]`。
+
+导出文件、应用日志和错误日志应使用各自独立的路径，并避开输入文件和正在使用的配置文件。目录或 glob 扫描会跳过已配置的诊断日志。显式指定这些文件为输入，或其他输入路径与写入目标指向同一文件，会在写入前报错。macOS 和 Windows 上，尚未创建的写入目标也应避免仅靠英文字母的大小写区分。
 
 ---
 
@@ -76,7 +78,7 @@ file = "export/errors.log"
 
 ## [replace_parameters]（可选）
 
-该段存在即启用参数替换，将日志中的 PARAMS 回填到 SQL 占位符，并在导出中增加 `normalized_sql` 列。省略该段时关闭替换，也不会输出该列。原始 `sql` 列保持不变。
+该段存在即启用参数替换，将日志中的 PARAMS 回填到 SQL 占位符，并在导出中增加 `normalized_sql` 列。省略该段时关闭替换，也不会输出该列。原始 `sql` 列保持不变。参数按 `SEQNO` 排列，支持从 0 或 1 开始的连续序号。遇到空绑定、序号重复、缺号或解析失败，会清除同一会话、同一语句的旧参数。
 
 ```toml
 [replace_parameters]
@@ -124,8 +126,8 @@ sql = ["SELECT 1", "FROM DUAL"]
 | `threads` | [String] | 两组 | 线程 ID |
 | `apps` | [String] | 两组 | 应用名 |
 | `tags` | [String] | 两组 | 日志标签，如 `SEL`、`INS`、`UPD`、`DEL`、`SET`、`OTH`、`ORA`，不带方括号 |
-| `start_ts` | String | include | 时间闭区间下界，`YYYY-MM-DD HH:MM:SS` |
-| `end_ts` | String | include | 时间闭区间上界，格式同上 |
+| `start_ts` | String | include | 时间闭区间下界，`YYYY-MM-DD` 或 `YYYY-MM-DD HH:MM:SS` |
+| `end_ts` | String | include | 时间闭区间上界，包含最后一天或最后一秒 |
 | `trxids` | [String] | include | 事务 ID 列表 |
 
 语句类型只使用 `tags`，旧字段 `statements` 已移除。日志里的 `stmt:` 句柄不是语句类型。
@@ -141,7 +143,7 @@ sql = ["SELECT 1", "FROM DUAL"]
 | `min_runtime_ms` | number | 执行时长（毫秒）≥ 阈值，支持小数，必须非负且有限 |
 | `min_row_count` | u32 | 影响行数 ≥ 阈值（0 匹配所有记录） |
 
-事务条件需要额外一遍预扫描。没有 include 事务条件时，从全部事务中排除；有 include 事务条件时，从命中事务中排除。显式 `include.trxids` 与预扫描选中 ID 取并集，但仍受事务排除约束。选中的事务还要经过上述记录条件，因此配置记录条件后，导出结果可能只包含事务的部分记录。
+事务条件需要额外一遍预扫描。显式 `include.trxids` 与命中 include 事务条件的 ID 取并集，然后移除命中 exclude 事务条件的 ID。未指定保留 ID 和 include 事务条件时，从全部事务中排除。选中的事务还要经过上述记录条件，因此配置记录条件后，导出结果可能只包含事务的部分记录。
 
 stdin 无法预扫描，会输出警告并将 SQL / 指标条件降级为逐条匹配，不能保证整笔事务的保留或排除。
 
@@ -195,7 +197,7 @@ CSV 导出配置。
 [exporter.csv]
 # 输出 CSV 文件路径
 file = "outputs/sqllog.csv"
-# 写入前删除并重建文件
+# 写入前清空已有文件
 overwrite = true
 # 追加到已有文件，要求列名与顺序一致。使用旧版表头的 CSV 请另选输出文件
 append = false
@@ -204,11 +206,11 @@ append = false
 | 字段 | 类型 | 默认值 | 描述 |
 |------|------|--------|------|
 | `file` | String | *（必填）* | 输出 CSV 文件路径（不可为空） |
-| `overwrite` | bool | `true` | 写入前删除并重建文件 |
+| `overwrite` | bool | `true` | 写入前清空已有文件 |
 | `append` | bool | `false` | 追加到已有文件，要求列名与顺序一致。使用旧版表头的 CSV 请另选输出文件 |
 | `include_performance_metrics` | bool | `true` | 控制耗时、行数和执行 ID 的输出。设为 `false` 时也会省略 `exec_time_us` |
 
-**说明：** CSV 使用 1 MiB `BufWriter` + `itoa` 零分配整数格式化。`overwrite` 与 `append` 不能同时为 `false`（否则会静默截断已有文件），验证阶段会报错。列的投影与顺序由独立的 `[output]` 段控制（见下）。
+**说明：** CSV 使用 1 MiB `BufWriter` + `itoa` 零分配整数格式化。`overwrite` 与 `append` 同时为 `false` 时校验失败。启用追加时，旧文件末行若缺换行，会在实际写入第一条新记录前补齐。含逗号、双引号或换行的文本字段会加双引号并转义。列的投影与顺序由独立的 `[output]` 段控制（见下）。
 
 ---
 
@@ -226,7 +228,7 @@ fields = ["ts", "username", "sql", "exec_time_ms", "exec_time_us"]
 |------|------|--------|------|
 | `fields` | [String] | `null`（默认字段） | 要导出的字段名列表，按列表顺序输出；为空或省略则使用默认投影 |
 
-**可用字段名：** `ts`、`ep`、`sess_id`、`thrd_id`、`username`、`trx_id`、`statement`、`appname`、`client_ip`、`tag`、`sql`、`exec_time_ms`、`row_count`、`exec_id`、`normalized_sql`、`exec_time_us`。字段名在 `validate` 阶段校验，无效名称会导致校验失败。
+**可用字段名：** `ts`、`ep`、`sess_id`、`thrd_id`、`username`、`trx_id`、`statement`、`appname`、`client_ip`、`tag`、`sql`、`exec_time_ms`、`row_count`、`exec_id`、`normalized_sql`、`exec_time_us`。字段名在 `validate` 阶段校验，无效名称会导致校验失败。去掉未启用的参数回填列和 CSV 性能指标列后，至少要保留一列。
 
 开启 `EXECTIME_PREC_FLAG` 后，解析器逐条识别 `(ms)` 和 `(us)`，同一文件可以混用两种单位。`min_runtime_ms` 仍以毫秒为单位，例如阈值 `0.25` 可以匹配 `250(us)`。
 
@@ -258,7 +260,7 @@ sqllog2db 提供四个子命令：
 
 **`sqllog2db run`** 将日志导出到 `-o` 指定的 CSV 或 Parquet 文件。后缀决定导出格式，同格式的配置选项继续生效。`--from`、`--to` 与已有导出过滤条件同时生效。
 
-**`sqllog2db stats`** 从 `[ORA]` 记录归并 SQL 模式，默认显示调用次数和 P95 耗时两张排名表。命令行选项 `--rank-by p95` 只显示 P95 榜，`--rank-by total-time` 显示单次慢 SQL 和累计耗时榜。加 `-v` 可查看单次慢 SQL 的来源文件和会话 ID。`--top N` 指定每张榜单的条数，默认 20。`--from` 和 `--to` 分别覆盖配置中的 `[stats].from` 和 `[stats].to`。
+**`sqllog2db stats`** 从 `[ORA]` 记录归并 SQL 模式，默认显示调用次数和 P95 耗时两张排名表。命令行选项 `--rank-by p95` 只显示 P95 榜，`--rank-by total-time` 显示单次慢 SQL 和累计耗时榜。加 `-v` 可查看单次慢 SQL 的来源文件和会话 ID。单次慢 SQL 和各项耗时统计只使用有效的非负耗时，保留零值。`--top N` 指定每张榜单的条数，默认 20。`stats.top` 和 `--top` 的最小值均为 1。`--from` 和 `--to` 分别覆盖配置中的 `[stats].from` 和 `[stats].to`。
 
 两个命令都接受一个或多个路径，也可以混用位置参数和 `-i`。这些输入合在一起替换 `[sqllog].inputs`。时间边界可以只给一端，精度为日期或秒，终点包含指定的整天或整秒。[快速入门示例](quickstart.md)
 

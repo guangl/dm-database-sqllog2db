@@ -5,12 +5,12 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub(super) enum Predicate {
-    Username(String),
-    ClientIp(String),
-    Session(String),
-    Thread(String),
-    App(String),
-    Tag(String),
+    Username(Vec<String>),
+    ClientIp(Vec<String>),
+    Session(Vec<String>),
+    Thread(Vec<String>),
+    App(Vec<String>),
+    Tag(Vec<String>),
     SqlContains(String),
     ExecIds(HashSet<i64>),
     RuntimeAtLeast(f32),
@@ -20,12 +20,15 @@ pub(super) enum Predicate {
 impl Predicate {
     pub(super) fn matches(&self, record: &LogRecord) -> bool {
         match self {
-            Self::Username(expected) => record.username == *expected,
-            Self::ClientIp(expected) => record.client_ip == *expected,
-            Self::Session(expected) => record.sess_id == *expected,
-            Self::Thread(expected) => record.thrd_id == *expected,
-            Self::App(expected) => record.appname == *expected,
-            Self::Tag(expected) => record.tag.as_deref() == Some(expected.as_str()),
+            Self::Username(expected) => expected.contains(&record.username),
+            Self::ClientIp(expected) => expected.contains(&record.client_ip),
+            Self::Session(expected) => expected.contains(&record.sess_id),
+            Self::Thread(expected) => expected.contains(&record.thrd_id),
+            Self::App(expected) => expected.contains(&record.appname),
+            Self::Tag(expected) => record
+                .tag
+                .as_ref()
+                .is_some_and(|tag| expected.contains(tag)),
             Self::SqlContains(expected) => record.sql.contains(expected),
             Self::ExecIds(ids) => ids.contains(&record.exec_id),
             Self::RuntimeAtLeast(expected) => record.exectime >= *expected,

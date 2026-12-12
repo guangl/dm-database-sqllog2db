@@ -9,12 +9,13 @@ use crate::infrastructure::io_diagnostic;
 use crate::model::LogRecord;
 use row::CsvRow;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriteMode {
     Truncate,
+    CreateNew,
     Append,
 }
 
@@ -22,6 +23,7 @@ pub struct CsvExporter {
     path: PathBuf,
     write_mode: WriteMode,
     writer: Option<BufWriter<File>>,
+    needs_separator: bool,
     stats: ExportStats,
     row: CsvRow,
     pub(super) projection: Projection,
@@ -44,6 +46,7 @@ impl CsvExporter {
             path: path.as_ref().to_path_buf(),
             write_mode: WriteMode::Truncate,
             writer: None,
+            needs_separator: false,
             stats: ExportStats::new(),
             row: CsvRow::new(),
             projection: Projection::from_config(None, true),
@@ -56,6 +59,8 @@ impl CsvExporter {
         let mut e = Self::new(&config.file);
         if config.append {
             e.write_mode = WriteMode::Append;
+        } else if !config.overwrite {
+            e.write_mode = WriteMode::CreateNew;
         }
         e.include_performance_metrics = config.include_performance_metrics;
         e
@@ -78,99 +83,76 @@ impl CsvExporter {
     }
 }
 
-fn writer_ref<'a>(
-    w: &'a mut Option<BufWriter<File>>,
-    path: &Path,
-) -> Result<&'a mut BufWriter<File>> {
-    w.as_mut().ok_or_else(|| {
-        Error::Export(ExportError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: "not initialized".to_string(),
-        })
-    })
+fn write_error(path: &Path, reason: impl Into<String>) -> Error {
+    ExportError::WriteFailed {
+        path: path.to_owned(),
+        reason: reason.into(),
+    }
+    .into()
 }
 
-fn open_for_write(path: &Path, write_mode: WriteMode) -> Result<(File, bool)> {
-    ensure_parent_dir(path).map_err(|e| {
-        Error::Export(ExportError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: format!("create dir failed: {}", io_diagnostic::describe(&e)),
-        })
-    })?;
+fn io_error(path: &Path, operation: &str, error: &std::io::Error) -> Error {
+    write_error(
+        path,
+        format!("{operation} failed: {}", io_diagnostic::describe(error)),
+    )
+}
 
-    let append_mode = write_mode == WriteMode::Append;
-
-    let file = if append_mode {
-        OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(path)
-    } else {
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(path)
+fn open_for_write(path: &Path, mode: WriteMode) -> Result<File> {
+    ensure_parent_dir(path).map_err(|e| io_error(path, "create dir", &e))?;
+    let mut options = OpenOptions::new();
+    match mode {
+        WriteMode::Append => options.create(true).read(true).append(true),
+        WriteMode::Truncate => options.create(true).write(true).truncate(true),
+        WriteMode::CreateNew => options.write(true).create_new(true),
     }
-    .map_err(|e| {
-        Error::Export(ExportError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: format!("open failed: {}", io_diagnostic::describe(&e)),
-        })
-    })?;
+    .open(path)
+    .map_err(|e| io_error(path, "open", &e))
+}
 
-    Ok((file, append_mode))
+/// Validate a nonempty file without modifying it. A final record without
+/// a line ending needs a separator only if we actually append a row.
+fn check_append(path: &Path, file: &mut File, header: &[u8]) -> Result<bool> {
+    let mut existing = Vec::new();
+    BufReader::new(&mut *file)
+        .take(header.len() as u64 + 1)
+        .read_until(b'\n', &mut existing)
+        .map_err(|e| io_error(path, "read CSV header", &e))?;
+    let names = existing
+        .strip_suffix(b"\r\n")
+        .or_else(|| existing.strip_suffix(b"\n"))
+        .unwrap_or(&existing);
+    if Some(names) != header.strip_suffix(b"\n") {
+        return Err(write_error(
+            path,
+            "existing CSV header differs from export columns; use a new output file",
+        ));
+    }
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))
+        .and_then(|_| file.read_exact(&mut last))
+        .map_err(|e| io_error(path, "read CSV last byte", &e))?;
+    Ok(last[0] != b'\n')
 }
 
 impl Exporter for CsvExporter {
     fn initialize(&mut self) -> Result<()> {
-        let current_path = self.path.clone();
-        let (file, append_mode) = open_for_write(&current_path, self.write_mode)?;
-
-        // Determine whether to write a header AFTER opening the file, using the
-        // actual file size rather than a pre-open exists() check. This eliminates
-        // the TOCTOU window where a concurrent writer could create the file between
-        // exists() and open(), causing a duplicate header row to be appended.
-        // If metadata() fails (e.g. /dev/null), write the header to be safe.
-        let file_is_empty = file.metadata().map_or(true, |meta| meta.len() == 0);
-
+        let path = self.path.as_path();
+        let mut file = open_for_write(path, self.write_mode)?;
         let header = self.build_header();
-        if append_mode && !file_is_empty {
-            let mut existing = Vec::new();
-            BufReader::new(&file)
-                .take(header.len() as u64 + 1)
-                .read_until(b'\n', &mut existing)
-                .map_err(|e| {
-                    Error::Export(ExportError::WriteFailed {
-                        path: current_path.clone(),
-                        reason: format!("read CSV header failed: {}", io_diagnostic::describe(&e)),
-                    })
-                })?;
-            if existing
-                .strip_suffix(b"\r\n")
-                .or_else(|| existing.strip_suffix(b"\n"))
-                != header.strip_suffix(b"\n")
-            {
-                return Err(Error::Export(ExportError::WriteFailed {
-                    path: current_path,
-                    reason:
-                        "existing CSV header differs from export columns; use a new output file"
-                            .into(),
-                }));
-            }
-        }
+        let existing = self.write_mode == WriteMode::Append
+            && file
+                .metadata()
+                .map_err(|e| io_error(path, "read CSV metadata", &e))?
+                .len()
+                > 0;
+        self.needs_separator = existing && check_append(path, &mut file, &header)?;
         let mut writer = BufWriter::with_capacity(1024 * 1024, file);
-
-        if !append_mode || file_is_empty {
-            writer.write_all(&header).map_err(|e| {
-                Error::Export(ExportError::WriteFailed {
-                    path: current_path,
-                    reason: format!("write header failed: {}", io_diagnostic::describe(&e)),
-                })
-            })?;
+        if !existing {
+            writer
+                .write_all(&header)
+                .map_err(|e| io_error(path, "write header", &e))?;
         }
-
         self.writer = Some(writer);
         Ok(())
     }
@@ -194,29 +176,31 @@ impl Exporter for CsvExporter {
         normalized: Option<&str>,
     ) -> Result<()> {
         let path = self.path.as_path();
-        let writer = writer_ref(&mut self.writer, path)?;
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| write_error(path, "not initialized"))?;
+        if self.needs_separator {
+            writer
+                .write_all(b"\n")
+                .map_err(|e| io_error(path, "write separator", &e))?;
+            self.needs_separator = false;
+        }
         let bytes = self
             .row
             .encode(sqllog, normalized, &self.projection, include_pm);
-        writer.write_all(bytes).map_err(|e| {
-            Error::Export(ExportError::WriteFailed {
-                path: path.to_path_buf(),
-                reason: format!("write failed: {}", io_diagnostic::describe(&e)),
-            })
-        })?;
+        writer
+            .write_all(bytes)
+            .map_err(|e| io_error(path, "write", &e))?;
         self.stats.record_success();
         Ok(())
     }
 
     fn finalize(&mut self) -> Result<()> {
         if let Some(mut writer) = self.writer.take() {
-            let path = self.path.clone();
-            writer.flush().map_err(|e| {
-                Error::Export(ExportError::WriteFailed {
-                    path,
-                    reason: format!("flush failed: {}", io_diagnostic::describe(&e)),
-                })
-            })?;
+            writer
+                .flush()
+                .map_err(|e| io_error(&self.path, "flush", &e))?;
         }
         Ok(())
     }

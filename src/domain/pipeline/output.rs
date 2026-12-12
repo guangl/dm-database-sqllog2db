@@ -45,7 +45,11 @@ impl OutputField {
         Self::ALL.iter().copied().find(|field| field.name() == name)
     }
 
-    pub(crate) fn is_metric(self) -> bool {
+    pub(crate) fn available(self, normalize: bool, metrics: bool) -> bool {
+        (normalize || self != Self::NormalizedSql) && (metrics || !self.is_metric())
+    }
+
+    fn is_metric(self) -> bool {
         matches!(
             self,
             Self::ExecTimeMs | Self::RowCount | Self::ExecId | Self::ExecTimeUs

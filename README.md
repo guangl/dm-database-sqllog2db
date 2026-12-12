@@ -41,8 +41,8 @@ sqllog2db run ./sqllogs -o result.csv
 
 ### 解析与导出
 
-- **流式解析器**：单线程顺序处理单个文件、目录中的 `.log` 文件或 glob 模式匹配的文件。无论文件大小，内存保持恒定——工具流式处理记录而非加载到内存中。
-- **灵活的输入模式**：支持单文件路径、目录自动扫描（递归查找 `.log` 文件）或 glob 模式（如 `./logs/2025-*.log`）。结果按路径排序以在多次运行间保持确定性顺序。
+- **流式解析器**按文件顺序逐条读取日志，普通文件可通过有界队列预读。
+- **输入去重**支持单文件、递归扫描目录和 glob 模式。多条路径指向同一文件时，只处理按路径排序后的第一份。
 - **Parquet 导出器（默认）**：按 row group 流式写入，默认使用 ZSTD level 1 压缩；也支持 Snappy 和不压缩。可直接供 DuckDB、Spark、Polars 和 Pandas 分析。
 - **CSV 导出器**：1 MiB `BufWriter` 配合 `itoa` 零分配整数格式化，实现高吞吐、低延迟输出。`memchr` 的 SIMD 加速字节搜索处理 CSV 转义。CSV 和 Parquet 共用有界解析队列、单写入器及进度条，按顺序输出单个文件。
 - **优先级路由的 ExporterManager**：每次运行只有一个导出器处于活动状态；多个同时配置时按 Parquet > CSV 选择。
@@ -50,15 +50,15 @@ sqllog2db run ./sqllogs -o result.csv
 ### 过滤与字段控制
 
 - **记录级包含过滤器**（AND 语义）：每条记录必须匹配每个配置的字段才能通过。支持用户名、IP、会话、线程、语句类型（INS/UPD/DEL/SEL/ORA 等，匹配日志方括号标签，取不带方括号的值如 `SEL`）、应用名称、标签以及通过 `start_ts`/`end_ts` 设定的时间戳范围。语句类型统一使用 `tags`。
-- **记录级排除过滤器**（OR 否决）：任意单次匹配立即丢弃记录，不继续评估剩余的排除字段。字段集与包含过滤器相同。包含和排除叠加：包含缩小候选集，排除剔除例外项。
-- **事务级指标过滤器**：匹配 `exec_id`、最小执行时长（`min_runtime_ms`）或最小行数（`min_row_count`）。当事务中某条语句匹配时，整个事务被保留。需要两遍预扫描以检测事务边界。
-- **事务级 SQL 内容过滤器**：应用于 SQL 文本内容的字符串模式（`includes` 和 `excludes`）。两遍设计：预扫描收集匹配的事务 ID，主遍将事务集过滤器与记录级过滤器一起应用。
+- **记录级排除过滤器**支持用户、IP、会话、线程、应用和标签，任一条件命中就丢弃该条记录。
+- **事务级过滤器**支持执行 ID（`exec_ids`）、最小执行时长（`min_runtime_ms`）、最小行数（`min_row_count`）和 SQL 子串（`sql`）。预扫描跨文件收集事务 ID，主扫描再应用记录级条件。
+- **事务排除优先**。只配置事务排除条件时，预扫描仅保存被排除的事务 ID。
 - 在 `[output].fields` 中按所需顺序列出导出字段，CSV 和 Parquet 都按这个顺序写出所选列。
 
 ### 配置与性能
 
 - **两组过滤配置**：`[filter.include]` 保留、`[filter.exclude]` 排除，SQL 和指标直接放入对应组，配置后自动生效。旧字段和未知字段在加载时直接报错，迁移方法见配置参考。
-- **零开销快速路径**：当管道为空（无过滤器、无 replace_parameters）时，热循环通过单个 `pipeline.is_empty()` 检查跳过所有功能门控。快速路径中无虚函数调用、无逐记录的条件分支。
+- **快速路径**在过滤管道为空时跳过处理器调用。未导出 `normalized_sql` 列时不维护参数缓存。
 - **统一过滤管道**：元数据使用精确匹配，SQL 使用字面量子串匹配。SQL 与指标共用 `TransactionFilters`，预扫描分别收集保留和排除的事务 ID，正式扫描按集合过滤。
 - **单线程流式处理**：无论数据量大小，性能可预测。Parquet 批次同时受行数和约 64 MiB 字节预算限制。Release 配置：`opt-level=3`、LTO fat、codegen-units=1、panic=abort、strip=symbols。
 - **基准测试结果**：~520 万条记录/秒 CSV（criterion，合成 50k 记录数据集，Apple M 系列芯片），~155 万条记录/秒（真实 1.1 GB 文件，约 300 万条记录，NVMe SSD）。
@@ -90,12 +90,12 @@ cargo build --release --no-default-features --features all-parsers
 
 数据通过四个阶段流经工具：
 
-1. 预检展开文件、目录和 glob，对文件路径排序去重，并将结果交给导出引擎。
+1. 预检展开文件、目录和 glob，按文件身份去重，在打开日志和导出文件前检查路径冲突。
 2. **解析**：每个文件自动识别格式后流式读取：传统 SQL 日志使用 `dm-database-parser-sqllog`，JDBC 驱动日志使用 `dm-database-driver-log`。两种输入都会适配到统一记录模型，再提取用户、SQL 文本、执行时长、行数、会话 ID 等字段。
-3. **处理管道**：解析后的记录通过可选的处理管道。当管道为空（无过滤器）时，记录通过零开销快速路径绕过所有功能逻辑。当管道活跃时，运行编译好的正则过滤器。
+3. **处理管道**依次检查时间、事务和元数据条件。启用参数回填时，过滤掉的绑定记录仍会更新对应语句的缓存。
 4. **导出**：活跃的导出器（Parquet 或 CSV，按优先级选择）写入每条记录。ExporterManager 将记录路由到单一配置的导出器。
 
-这种流式设计保持内存使用恒定——100 MB 日志文件和 100 GB 日志文件消耗相同的峰值内存。
+导出使用有界读写缓冲。峰值内存还取决于最长记录、文件数量、事务 ID 数量、参数缓存和统计时的 SQL 模式数量。
 
 ```mermaid
 graph LR
@@ -119,13 +119,13 @@ graph LR
 
 项目目录与阅读顺序见[架构说明](docs/architecture.md)。所有测试位于 `tests/`，文档站与说明统一位于 `docs/`。
 
-- **`application/engine/mod.rs`**：主编排——加载配置、构建管道、预扫描事务过滤器、逐个文件流式处理记录。
+- `cli/export.rs` 负责导出配置和预检，`application/engine/mod.rs` 负责预扫描、构建管道、逐个文件导出和汇总。
 - **`cli/stats.rs`**：`stats` 子命令入口，委托给 `src/stats/` 完成聚合与终端展示。
 - **`stats/mod.rs`**：`run_stats` 流式扫描 → `StatsAccumulator` → 在终端列出 SQL 模式的调用次数和 P95 耗时排行。
 - **`infrastructure/output/mod.rs`**：`Exporter` trait 和 `ExporterManager` 工厂。每次运行只有一个导出器处于活动状态。
 - **`domain/model.rs`**：与解析器无关的 `LogRecord` 领域模型，作为处理链唯一的记录类型。
 - **`infrastructure/input/mod.rs`**：识别输入格式、编排有界预取，并把记录交给 feature-gated 适配器。
-- **`infrastructure/input/resolver.rs`**：展开文件、目录和 glob 输入，保持路径发现与具体日志格式无关。
+- `infrastructure/input/resolver.rs` 展开文件、目录和 glob。`input/identity.rs` 负责文件去重和写入目标冲突检查。
 - **`infrastructure/input/adapters/sql_log.rs`、`infrastructure/input/adapters/driver_log.rs`**：分别封装 SQL 日志和驱动日志依赖；新增解析器在这里扩展。
 - **`domain/pipeline/mod.rs`**：`LogProcessor` trait 和 `Pipeline`。`pipeline.is_empty()` 启用零开销快速路径。
 - **`domain/pipeline/filters/mod.rs`**：两遍过滤器设计。`TransactionFilters` 统一匹配 include/exclude 的 SQL 与指标条件，预扫描汇总事务 ID 后应用排除。

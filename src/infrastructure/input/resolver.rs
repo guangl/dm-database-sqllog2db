@@ -1,63 +1,62 @@
 //! Discover input files from explicit paths, directories and glob patterns.
+use super::identity::{self, Purpose};
 use crate::config::Config;
 use crate::error::{Error, ParserError, Result};
 use crate::infrastructure::io_diagnostic;
 use log::{debug, info, warn};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Accumulate matches per input so preflight can report every invalid or empty path.
 #[derive(Default)]
 pub(crate) struct InputFiles {
     paths: Vec<PathBuf>,
+    explicit: HashSet<PathBuf>,
 }
 
 impl InputFiles {
     pub(crate) fn add(&mut self, input: &str) -> Result<usize> {
         let matches = expand_single(input)?;
         let count = matches.len();
+        if count == 1 && matches[0] == Path::new(input) {
+            self.explicit.insert(matches[0].clone());
+        }
         self.paths.extend(matches);
         Ok(count)
     }
 
     /// Both statistics and export read the same ordered, deduplicated files.
-    pub(crate) fn finish(mut self, cfg: &Config) -> Vec<PathBuf> {
+    pub(crate) fn finish(
+        mut self,
+        cfg: &Config,
+        purpose: Purpose,
+        config_path: Option<&Path>,
+    ) -> Result<Vec<PathBuf>> {
         self.paths.sort();
         self.paths.dedup();
-        let diagnostic_files: Vec<_> = [
-            cfg.logging.as_ref().and_then(|log| log.file.as_ref()),
-            cfg.error.as_ref().map(|log| &log.file),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|path| std::fs::canonicalize(path).ok())
-        .collect();
-        if !diagnostic_files.is_empty() {
-            self.paths.retain(|path| {
-                !path
-                    .canonicalize()
-                    .is_ok_and(|p| diagnostic_files.contains(&p))
-            });
-        }
-        self.paths
+        identity::resolve(cfg, purpose, self.paths, &self.explicit, config_path)
     }
 }
 
-pub(crate) fn configured_files(cfg: &Config) -> Result<Vec<PathBuf>> {
+pub(crate) fn configured_files(
+    cfg: &Config,
+    purpose: Purpose,
+    config_path: Option<&Path>,
+) -> Result<Vec<PathBuf>> {
     let mut files = InputFiles::default();
     for input in &cfg.sqllog.inputs {
         files.add(input)?;
     }
-    Ok(files.finish(cfg))
+    files.finish(cfg, purpose, config_path)
 }
 
 /// 展开单条 input（文件/目录/glob 模式）为日志文件列表
 fn expand_single(input: &str) -> Result<Vec<PathBuf>> {
-    // Glob 模式检测
-    if input.contains(['*', '?', '[']) {
+    let path = Path::new(input);
+    // Brackets are valid in literal file and directory names.
+    if input.contains(['*', '?', '[']) && !path.exists() {
         return scan_glob(input);
     }
-
-    let path = Path::new(input);
 
     let metadata = std::fs::metadata(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -126,23 +125,23 @@ fn scan_glob(pattern: &str) -> Result<Vec<PathBuf>> {
     #[cfg(windows)]
     let pattern = pattern_normalized.as_str();
 
-    let log_files: Vec<PathBuf> = glob::glob(pattern)
-        .map_err(|e| {
-            Error::Parser(ParserError::InvalidPath {
-                path: PathBuf::from(pattern),
-                reason: format!("invalid glob pattern: {e}. Check glob syntax (e.g. wildcards must not include unmatched brackets)"),
-                line_number: None,
-            })
-        })?
-        .filter_map(|entry| match entry {
-            Ok(path) => Some(path),
-            Err(error) => {
-                log::error!("Skipping glob entry {}: {}", error.path().display(), io_diagnostic::describe(error.error()));
-                None
-            }
+    let entries = glob::glob(pattern).map_err(|e| {
+        Error::Parser(ParserError::InvalidPath {
+            path: PathBuf::from(pattern),
+            reason: format!("invalid glob pattern: {e}. Check glob syntax (e.g. wildcards must not include unmatched brackets)"),
+            line_number: None,
         })
-        .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "log"))
-        .collect();
+    })?;
+    let mut log_files = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| ParserError::ReadDirFailed {
+            path: e.path().to_owned(),
+            reason: io_diagnostic::describe(e.error()),
+        })?;
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "log") {
+            log_files.push(path);
+        }
+    }
 
     if log_files.is_empty() {
         warn!("No .log files matched glob pattern: {pattern}");

@@ -42,13 +42,6 @@ impl IncludeFilters {
             || self.sql.as_ref().is_some_and(|v| !v.is_empty())
     }
 
-    pub(crate) fn clear_transaction_filters(&mut self) {
-        self.exec_ids = None;
-        self.min_runtime_ms = None;
-        self.min_row_count = None;
-        self.sql = None;
-    }
-
     #[must_use]
     pub fn has_filters(&self) -> bool {
         self.users.as_ref().is_some_and(|v| !v.is_empty())
@@ -89,13 +82,6 @@ impl ExcludeFilters {
             || self.sql.as_ref().is_some_and(|v| !v.is_empty())
     }
 
-    pub(crate) fn clear_transaction_filters(&mut self) {
-        self.exec_ids = None;
-        self.min_runtime_ms = None;
-        self.min_row_count = None;
-        self.sql = None;
-    }
-
     #[must_use]
     pub fn has_filters(&self) -> bool {
         self.users.as_ref().is_some_and(|v| !v.is_empty())
@@ -118,17 +104,7 @@ impl FiltersFeature {
         self.include.has_transaction_filters() || self.exclude.has_transaction_filters()
     }
 
-    /// 合并预扫描发现的事务 ID 到 `IncludeFilters` 中，以便在正式扫描时直接通过 trxid 匹配保留整笔事务。
-    ///
-    /// 即使 `trxids` 为空（预扫描运行但无命中），也会初始化 `include.trxids` 为空集合，
-    /// 使 `has_filters()` 通过 `trxids.is_some()` 返回 `true`，
-    /// 从而确保 `FilterProcessor` 进入 pipeline 并拒绝所有记录。
-    pub(crate) fn merge_found_trxids(&mut self, trxids: Vec<String>) {
-        // 始终初始化 trxids 集合，即使 trxids 为空，
-        // 以确保 include.has_filters() 在预扫描已运行但无命中时返回 true
-        self.include
-            .trxids
-            .get_or_insert_with(TrxidSet::default)
-            .extend(trxids);
+    pub(crate) fn has_filters(&self) -> bool {
+        self.include.has_filters() || self.exclude.has_filters() || self.has_transaction_filters()
     }
 }

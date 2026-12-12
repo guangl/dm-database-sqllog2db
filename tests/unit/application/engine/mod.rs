@@ -344,6 +344,14 @@ fn test_run_summary() {
         &stats,
     );
 }
+fn prescan_ids(cfg: &Config, files: &[std::path::PathBuf]) -> Vec<String> {
+    use crate::pipeline::filters::transaction::TransactionSelection;
+    match super::prepare::prescan(cfg, files, false, true, &AtomicBool::new(false)).unwrap() {
+        Some(TransactionSelection::Only(ids)) => ids.into_iter().collect(),
+        other => panic!("expected transaction IDs, got {other:?}"),
+    }
+}
+
 #[test]
 fn test_min_row_count_zero_matches_all_records() {
     use crate::pipeline::FiltersFeature;
@@ -372,12 +380,9 @@ fn test_min_row_count_zero_matches_all_records() {
         ..Config::default()
     };
 
-    let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
-        cfg.filter.as_ref().unwrap(),
-    );
-    let matched = super::prepare::scan_for_trxids_by_transaction_filters(&[logfile], &filters);
+    let matched = prescan_ids(&cfg, &[logfile]);
     assert_eq!(
-        matched.included.len(),
+        matched.len(),
         3,
         "min_row_count=0 应匹配所有记录（全匹配 Filter），实际匹配: {matched:?}",
     );
@@ -417,14 +422,7 @@ fn test_scan_for_trxids_by_transaction_filters_dedup_across_files() {
         ..Config::default()
     };
 
-    let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
-        cfg.filter.as_ref().unwrap(),
-    );
-    let mut matched =
-        super::prepare::scan_for_trxids_by_transaction_filters(&[file1, file2], &filters)
-            .included
-            .into_iter()
-            .collect::<Vec<_>>();
+    let mut matched = prescan_ids(&cfg, &[file1, file2]);
     matched.sort();
     assert_eq!(
         matched,
@@ -461,6 +459,10 @@ fn test_two_group_transaction_filters_across_files() {
         ),
         ("[filter.exclude]\nsql = ['forbidden']", vec!["2", "3", "2"]),
         (
+            "[filter.include]\ntrxids = ['1', '3']\n[filter.exclude]\nsql = ['forbidden']",
+            vec!["3"],
+        ),
+        (
             "[filter.include]\nmin_runtime_ms = 50\ntrxids = ['1']\n[filter.exclude]\nsql = ['forbidden']",
             vec!["2", "2"],
         ),
@@ -485,8 +487,9 @@ fn test_two_group_transaction_filters_across_files() {
     ];
     for (source, expected) in cases {
         let cfg: Config = toml::from_str(source).unwrap();
-        let merged = super::prepare::merge_trxid_prescan(&cfg, &files, false, true);
-        let pipeline = build_pipeline(merged.as_ref().unwrap_or(&cfg));
+        let selected =
+            super::prepare::prescan(&cfg, &files, false, true, &AtomicBool::new(false)).unwrap();
+        let pipeline = build_pipeline(&cfg, selected);
         let mut actual = Vec::new();
         for path in &files {
             for record in crate::input::open_log_file(path).unwrap() {
@@ -671,4 +674,24 @@ fn non_utf8_filename_survives_prescan_and_export() {
     let stats = handle_run(&cfg, true, false, &Arc::new(AtomicBool::new(false))).unwrap();
     assert_eq!(stats.parse_errors, 0);
     assert_eq!(stats.records_exported, 1);
+}
+
+#[test]
+fn interrupted_prescan_does_not_create_or_truncate_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = csv_config(dir.path(), "[filter.include]\nsql = ['SELECT']");
+    let path = dir.path().join("source.log");
+    let output = dir.path().join("out.csv");
+    std::fs::write(&path, SELECT_RECORD).unwrap();
+    std::fs::write(&output, "previous export").unwrap();
+    let flag = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        super::prepare::prescan(&cfg, &[path], false, true, &flag),
+        Err(crate::error::Error::Interrupted)
+    ));
+    assert!(matches!(
+        handle_run(&cfg, true, false, &flag),
+        Err(crate::error::Error::Interrupted)
+    ));
+    assert_eq!(std::fs::read(output).unwrap(), b"previous export");
 }

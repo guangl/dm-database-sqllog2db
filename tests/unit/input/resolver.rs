@@ -8,7 +8,7 @@ fn resolve_inputs(inputs: Vec<String>) -> Result<Vec<PathBuf>> {
         },
         ..Config::default()
     };
-    configured_files(&cfg)
+    configured_files(&cfg, crate::input::Purpose::Export, None)
 }
 
 #[test]
@@ -137,4 +137,16 @@ fn test_log_files_multi_input_mixes_file_dir_glob() {
     ])
     .unwrap();
     assert_eq!(files.len(), 3, "expected 3 files, got: {files:?}");
+}
+
+#[test]
+fn literal_brackets_take_priority_over_glob_syntax() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sql[1].log");
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(dir.path().join("sql1.log"), "").unwrap();
+    assert_eq!(
+        resolve_inputs(vec![file.display().to_string()]).unwrap(),
+        [file]
+    );
 }

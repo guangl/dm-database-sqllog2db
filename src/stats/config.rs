@@ -23,6 +23,20 @@ pub struct StatsConfig {
     pub top: Option<u32>,
 }
 
+impl StatsConfig {
+    pub(crate) fn validate(&self) -> crate::error::Result<()> {
+        if self.top == Some(0) {
+            return Err(crate::error::ConfigError::InvalidValue {
+                field: "stats.top".into(),
+                value: "0".into(),
+                reason: "top must be at least 1".into(),
+            }
+            .into());
+        }
+        validate_stats_time_range(self)
+    }
+}
+
 /// 验证 `StatsConfig` 的 from/to 字段格式；供 `Config::validate` 和 `run_stats` 共用（IN-02）。
 ///
 /// # Errors

@@ -75,8 +75,9 @@ fn test_handle_stats_config_top_used_when_cli_none() {
 #[test]
 fn test_merge_stats_options_cli_top_priority() {
     let cfg = Config::default();
-    let (top, from, to) = merge_stats_options(&cfg, Some(5), None, None);
-    assert_eq!(top, 5);
+    let crate::config::StatsConfig { top, from, to } =
+        merge_stats_options(&cfg, Some(5), None, None);
+    assert_eq!(top, Some(5));
     assert_eq!(from, None);
     assert_eq!(to, None);
 }
@@ -86,17 +87,17 @@ fn test_merge_stats_options_config_top_fallback() {
     let mut cfg = Config::default();
     cfg.stats.top = Some(10);
     cfg.stats.from = Some("2024-01-01".to_string());
-    let (top, from, to) = merge_stats_options(&cfg, None, None, None);
-    assert_eq!(top, 10);
+    let crate::config::StatsConfig { top, from, to } = merge_stats_options(&cfg, None, None, None);
+    assert_eq!(top, Some(10));
     assert_eq!(from, Some("2024-01-01".to_string()));
     assert_eq!(to, None);
 }
 
 #[test]
-fn test_merge_stats_options_default_fallback() {
+fn test_merge_stats_options_defers_default_to_report() {
     let cfg = Config::default();
-    let (top, from, to) = merge_stats_options(&cfg, None, None, None);
-    assert_eq!(top, 20);
+    let crate::config::StatsConfig { top, from, to } = merge_stats_options(&cfg, None, None, None);
+    assert_eq!(top, None);
     assert_eq!(from, None);
     assert_eq!(to, None);
 }

@@ -18,9 +18,7 @@ impl Projection {
 
     pub fn new(mut fields: Vec<OutputField>, normalize: bool) -> Self {
         let default_order = fields == OutputField::ALL;
-        if !normalize {
-            fields.retain(|field| *field != OutputField::NormalizedSql);
-        }
+        fields.retain(|field| field.available(normalize, true));
         Self {
             fields,
             default_order,
@@ -32,7 +30,7 @@ impl Projection {
         self.fields
             .iter()
             .copied()
-            .filter(move |field| include_metrics || !field.is_metric())
+            .filter(move |field| field.available(self.normalize, include_metrics))
     }
 }
 

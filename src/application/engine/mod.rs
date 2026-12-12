@@ -9,18 +9,18 @@ mod sequential;
 #[path = "../../../tests/unit/application/engine/mod.rs"]
 mod tests;
 
-use self::prepare::{merge_trxid_prescan, resolve_input_files};
+use self::prepare::{check_interrupted, prescan, resolve_input_files};
 use self::progress::{Console, make_progress_bar};
 use self::report::{RunSummary, print_run_summary, write_error_log};
 use self::sequential::run_sequential;
 use crate::config::Config;
 use crate::domain::time_range::TimeRange;
-use crate::error::{Error, ErrorStats, Result};
+use crate::error::{ErrorStats, Result};
 use crate::input::configured_files;
 use crate::pipeline::filters::build_pipeline;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 /// 主编排函数：解析日志文件并导出到配置的导出器。
@@ -29,7 +29,7 @@ use std::time::Instant;
 /// # Errors
 ///
 /// 未找到任何输入文件、导出器初始化/写出发生致命错误，或运行期间收到中断信号
-/// （返回 [`Error::Interrupted`]）时返回错误。
+/// （返回 [`crate::error::Error::Interrupted`]）时返回错误。
 pub fn run(
     cfg: &Config,
     quiet: bool,
@@ -37,13 +37,15 @@ pub fn run(
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
     let total_start = Instant::now();
+    check_interrupted(interrupted)?;
+    cfg.validate()?;
     run_with_files(
         cfg,
         quiet,
         verbose,
         interrupted,
         TimeRange::default(),
-        configured_files(cfg)?,
+        configured_files(cfg, crate::input::Purpose::Export, None)?,
         total_start,
     )
 }
@@ -52,16 +54,15 @@ pub(crate) fn run_with_files(
     cfg: &Config,
     quiet: bool,
     verbose: bool,
-    interrupted: &Arc<AtomicBool>,
+    interrupted: &AtomicBool,
     range: TimeRange,
     log_files: Vec<PathBuf>,
     total_start: Instant,
 ) -> Result<ErrorStats> {
+    check_interrupted(interrupted)?;
     let (log_files, is_stdin_pipe) = resolve_input_files(cfg, log_files)?;
-    prepare::check_output_identity(cfg, &log_files)?;
-    let merged = merge_trxid_prescan(cfg, &log_files, is_stdin_pipe, quiet);
-    let final_cfg: &Config = merged.as_ref().unwrap_or(cfg);
-    let mut pipeline = build_pipeline(final_cfg);
+    let selection = prescan(cfg, &log_files, is_stdin_pipe, quiet, interrupted)?;
+    let mut pipeline = build_pipeline(cfg, selection);
     if range.from.is_some() || range.to.is_some() {
         pipeline.add(Box::new(range));
     }
@@ -71,19 +72,17 @@ pub(crate) fn run_with_files(
         verbose,
         pb: pb.as_ref(),
     };
-    let output = run_sequential(final_cfg, &pipeline, &log_files, &console, interrupted)?;
+    let output = run_sequential(cfg, &pipeline, &log_files, &console, interrupted)?;
     if let Some(pb) = &pb {
         pb.finish_and_clear();
     }
-    let error_file = write_error_log(final_cfg, &output.stats);
-    if interrupted.load(Ordering::Acquire) {
-        return Err(Error::Interrupted);
-    }
+    let error_file = write_error_log(cfg, &output.stats);
+    check_interrupted(interrupted)?;
     print_run_summary(
         quiet,
         verbose,
         &RunSummary {
-            output_file: final_cfg
+            output_file: cfg
                 .exporter
                 .output_file()
                 .ok_or(crate::error::ConfigError::NoExporters)?,

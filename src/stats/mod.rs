@@ -11,7 +11,7 @@ mod runner;
 mod tests;
 
 pub use runner::run_stats;
-pub(crate) use runner::run_stats_with_detail;
+pub(crate) use runner::{run_stats_with_detail, stats_files};
 
 // Public re-exports for lib API consumers; may be unused in the bin target.
 pub use config::StatsConfig;

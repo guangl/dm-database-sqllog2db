@@ -28,8 +28,10 @@ impl CsvRow {
         } else {
             None
         };
-        self.bytes
-            .reserve(128 + record.sql.len() + normalized.map_or(0, str::len));
+        if projection.default_order {
+            self.bytes
+                .reserve(128 + record.sql.len() + normalized.map_or(0, str::len));
+        }
 
         let values = RecordValues::new(record, normalized);
         if projection.default_order {
@@ -81,14 +83,27 @@ impl CsvRow {
     }
 
     #[inline]
+    fn quoted(&mut self, bytes: &[u8]) {
+        self.bytes.push(b'"');
+        write_csv_escaped(&mut self.bytes, bytes);
+        self.bytes.push(b'"');
+    }
+
+    #[inline]
     fn write(&mut self, value: FieldValue<'_>) {
         match value {
-            FieldValue::Text(Some(text)) => self.bytes.extend_from_slice(text.as_bytes()),
-            FieldValue::Sql(Some(sql)) => {
-                self.bytes.push(b'"');
-                write_csv_escaped(&mut self.bytes, sql.as_bytes());
-                self.bytes.push(b'"');
+            FieldValue::Text(Some(text)) => {
+                let bytes = text.as_bytes();
+                if bytes
+                    .iter()
+                    .any(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'))
+                {
+                    self.quoted(bytes);
+                } else {
+                    self.bytes.extend_from_slice(bytes);
+                }
             }
+            FieldValue::Sql(Some(sql)) => self.quoted(sql.as_bytes()),
             FieldValue::Ep(value) => self
                 .bytes
                 .extend_from_slice(self.integer.format(value).as_bytes()),

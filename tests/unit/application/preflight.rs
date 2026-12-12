@@ -163,6 +163,6 @@ fn preflight_reuses_ordered_inputs_and_excludes_diagnostics() {
     assert_eq!(preflight.files, vec![a, b]);
     assert_eq!(
         preflight.files,
-        crate::input::configured_files(&cfg).unwrap()
+        crate::input::configured_files(&cfg, crate::input::Purpose::Export, None).unwrap()
     );
 }

@@ -9,7 +9,7 @@ where
 {
     let v: Option<Vec<String>> = Option::deserialize(deserializer)?;
     // Empty list normalizes to None so `trxids = []` in config means "no filter".
-    // Only merge_found_trxids may produce Some(empty_set) as a prescan sentinel.
+    // An empty prescan selection, by contrast, must reject every record.
     Ok(v.and_then(|items| {
         if items.is_empty() {
             None

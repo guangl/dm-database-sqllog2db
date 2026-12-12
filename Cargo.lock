@@ -532,11 +532,11 @@ dependencies = [
  "memchr",
  "parquet",
  "predicates",
- "same-file",
  "serde",
  "tempfile",
  "thiserror",
  "toml",
+ "winapi-util",
 ]
 
 [[package]]

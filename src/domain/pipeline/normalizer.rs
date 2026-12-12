@@ -68,14 +68,21 @@ pub type ParamBuffer = HashMap<String, HashMap<String, Arc<Vec<ParamValue>>>>;
 
 /// Remember untagged binding records, including those hidden by an export filter.
 pub(crate) fn cache_params(record: &LogRecord, sql: &str, buffer: &mut ParamBuffer) {
-    if record.tag.is_none()
-        && sql.starts_with("PARAMS(")
-        && let Some(params) = parse_params(sql)
-    {
+    if record.tag.is_some() || !sql.starts_with("PARAMS(") {
+        return;
+    }
+    if let Some(params) = parse_params(sql).filter(|params| !params.is_empty()) {
         buffer
             .entry(record.sess_id.clone())
             .or_default()
             .insert(record.statement.clone(), Arc::new(params));
+    } else if let Some(statements) = buffer.get_mut(&record.sess_id) {
+        // A failed rebind supersedes the previous values too. Never fill a
+        // later execution with stale values, even for filtered PARAMS rows.
+        statements.remove(&record.statement);
+        if statements.is_empty() {
+            buffer.remove(&record.sess_id);
+        }
     }
 }
 

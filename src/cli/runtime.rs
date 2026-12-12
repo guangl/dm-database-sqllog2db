@@ -1,8 +1,9 @@
 //! CLI configuration, logging setup and error presentation.
 use crate::config::Config;
+use crate::domain::time_range::TimeRange;
 use crate::error::ConfigError;
 use crate::error::{Error, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Initialize console diagnostics without creating a log file.
 /// Also used by run/stats when no logging section is configured.
@@ -46,20 +47,25 @@ pub(super) fn apply_cli_inputs_to_config(cfg: &mut Config, inputs: Vec<String>) 
     }
 }
 
-pub(super) fn load_source(
-    source: super::opts::SourceArgs,
-) -> Result<(Config, crate::domain::time_range::TimeRange)> {
+pub(super) struct Source {
+    pub(super) cfg: Config,
+    pub(super) range: TimeRange,
+    pub(super) config_path: PathBuf,
+}
+
+pub(super) fn load_source(source: super::opts::SourceArgs) -> Result<Source> {
     let mut cfg = load_config(source.config.as_deref())?;
     let mut inputs = source.input;
     inputs.extend(source.paths);
     apply_cli_inputs_to_config(&mut cfg, inputs);
-    Ok((
+    Ok(Source {
         cfg,
-        crate::domain::time_range::TimeRange {
+        range: TimeRange {
             from: source.from,
             to: source.to,
         },
-    ))
+        config_path: source.config.as_deref().unwrap_or("config.toml").into(),
+    })
 }
 
 pub(super) fn load_config(config_path: Option<&str>) -> Result<Config> {

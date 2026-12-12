@@ -103,3 +103,16 @@ fn test_run_stats_rejects_invalid_to() {
         other => panic!("expected ConfigError::InvalidValue, got: {other:?}"),
     }
 }
+
+#[test]
+fn zero_top_is_a_config_error_even_at_the_library_boundary() {
+    let cfg = Config::default();
+    for result in [
+        run_stats(&cfg, 0),
+        crate::cli::stats::handle_stats(&cfg, Some(0), None, None),
+    ] {
+        assert!(
+            matches!(result, Err(Error::Config(ConfigError::InvalidValue { field, .. })) if field == "stats.top")
+        );
+    }
+}

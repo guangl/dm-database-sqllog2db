@@ -8,14 +8,17 @@ impl Config {
     ///
     /// 任一子配置节校验失败时返回该节的错误。
     pub fn validate(&self) -> Result<()> {
-        if let Some(logging) = &self.logging {
-            logging.validate()?;
-        }
+        self.validate_common()?;
         self.exporter.validate()?;
-        self.sqllog.validate()?;
         self.validate_output_fields()?;
-        self.validate_stats_time_fields()?;
-        self.validate_error_log()?;
+        if let Some(filter) = &self.filter {
+            crate::domain::time_range::validate_bounds(
+                filter.include.start_ts.as_deref(),
+                filter.include.end_ts.as_deref(),
+                "filter.include.start_ts",
+                "filter.include.end_ts",
+            )?;
+        }
         Ok(())
     }
 
@@ -25,11 +28,15 @@ impl Config {
     ///
     /// logging、sqllog、stats 或 error 配置无效时返回错误。
     pub fn validate_for_stats(&self) -> Result<()> {
+        self.validate_common()
+    }
+
+    fn validate_common(&self) -> Result<()> {
         if let Some(logging) = &self.logging {
             logging.validate()?;
         }
         self.sqllog.validate()?;
-        self.validate_stats_time_fields()?;
+        self.stats.validate()?;
         self.validate_error_log()?;
         Ok(())
     }
@@ -47,12 +54,10 @@ impl Config {
         Ok(())
     }
 
-    fn validate_stats_time_fields(&self) -> Result<()> {
-        crate::stats::config::validate_stats_time_range(&self.stats)
-    }
-
     fn validate_output_fields(&self) -> Result<()> {
-        if let Some(names) = self.output.as_ref().and_then(|o| o.fields.as_ref()) {
+        if let Some(output) = &self.output
+            && let Some(names) = &output.fields
+        {
             for name in names {
                 if !crate::pipeline::FIELD_NAMES.contains(&name.as_str()) {
                     return Err(Error::Config(ConfigError::InvalidValue {
@@ -64,6 +69,20 @@ impl Config {
                         ),
                     }));
                 }
+            }
+            let metrics = !matches!(self.exporter.active(),
+                Some(super::exporter::ActiveExporter::Csv(csv)) if !csv.include_performance_metrics);
+            let normalize = self.replace_parameters.is_some();
+            if !output
+                .ordered_fields()
+                .iter()
+                .any(|field| field.available(normalize, metrics))
+            {
+                return Err(ConfigError::InvalidValue {
+                    field: "output.fields".into(),
+                    value: names.join(", "),
+                    reason: "no columns enabled by the selected exporter and replace_parameters settings".into(),
+                }.into());
             }
         }
         Ok(())

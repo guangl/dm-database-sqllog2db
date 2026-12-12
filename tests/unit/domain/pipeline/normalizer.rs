@@ -282,3 +282,52 @@ fn regression_placeholder_style_and_sql_comments() {
         );
     }
 }
+
+#[test]
+fn malformed_rebinding_invalidates_only_the_affected_statement() {
+    let mut buffer = ParamBuffer::new();
+    let mut record = LogRecord::default();
+    for statement in ["a", "b"] {
+        record.statement = statement.into();
+        cache_params(
+            &record,
+            "PARAMS(SEQNO, TYPE, DATA)={(0, DEC, 17)}",
+            &mut buffer,
+        );
+    }
+    cache_params(
+        &record,
+        "PARAMS(SEQNO, TYPE, DATA)={(0, VARCHAR, 'broken",
+        &mut buffer,
+    );
+    record.tag = Some("SEL".into());
+    let mut scratch = Vec::new();
+    let tags = ["SEL".into()];
+    assert!(
+        compute_normalized(&record, "SELECT ?", &mut buffer, &tags, None, &mut scratch).is_none()
+    );
+    record.statement = "a".into();
+    assert_eq!(
+        compute_normalized(&record, "SELECT ?", &mut buffer, &tags, None, &mut scratch),
+        Some("SELECT 17")
+    );
+}
+
+#[test]
+fn parameter_order_uses_seqno_and_rejects_ambiguous_slots() {
+    let entries = |values: &str| parse_params(&format!("PARAMS(SEQNO, TYPE, DATA)={{{values}}}"));
+    for tuples in ["(1, DEC, 20), (0, DEC, 10)", "(2, DEC, 20), (1, DEC, 10)"] {
+        let params = entries(tuples).unwrap();
+        assert_eq!(
+            apply_params("VALUES (?, ?)", &params, false),
+            "VALUES (10, 20)"
+        );
+    }
+    for tuples in [
+        "(0, DEC, 1), (0, DEC, 2)",
+        "(0, DEC, 1), (2, DEC, 2)",
+        "(x, DEC, 9)",
+    ] {
+        assert!(entries(tuples).is_none(), "{tuples}");
+    }
+}

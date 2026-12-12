@@ -17,7 +17,7 @@ pub struct SlowSqlRow<T = i64> {
 }
 
 pub(super) struct RankedSlowSql {
-    pub row: SlowSqlRow<f32>,
+    pub row: SlowSqlRow<f64>,
     pub source: Option<(usize, String)>,
 }
 
@@ -34,7 +34,7 @@ pub struct FrequentSqlRow<T = i64> {
 #[derive(Debug)]
 struct SlowSqlEntry {
     sql_text: String,
-    elapsed_ms: f32,
+    elapsed_ms: f64,
     timestamp: String,
     source: Option<(usize, String)>,
 }
@@ -214,7 +214,7 @@ impl StatsAccumulator {
         &mut self,
         record: &LogRecord,
         file_index: Option<usize>,
-        pattern_elapsed_us: Option<f64>,
+        elapsed_us: Option<f64>,
     ) {
         self.parsed += 1;
         if record.tag.as_deref() != Some("ORA") {
@@ -224,14 +224,10 @@ impl StatsAccumulator {
         if !self.range.contains(&record.ts) {
             return;
         }
-        if self.track_slow {
-            self.push_slow(record, file_index);
-        }
-
         let sql = crate::stats::normalize::normalize_sql(&record.sql);
         let (stats, percentile) = self.patterns.entry(sql).or_default();
         stats.call_count += 1;
-        let Some(elapsed_us) = pattern_elapsed_us else {
+        let Some(elapsed_us) = elapsed_us else {
             self.missing_timing += 1;
             return;
         };
@@ -241,21 +237,26 @@ impl StatsAccumulator {
         if self.track_p95 {
             percentile.observe(elapsed_us);
         }
+        if self.track_slow {
+            self.push_slow(record, file_index, elapsed_us / 1000.0);
+        }
     }
 
     /// 推入慢 SQL 条目到最小堆，维护堆大小 ≤ `top_n`。
-    fn push_slow(&mut self, record: &LogRecord, file_index: Option<usize>) {
+    fn push_slow(&mut self, record: &LogRecord, file_index: Option<usize>, elapsed_ms: f64) {
         if self.slow_heap.len() == self.top_n {
-            if self.slow_heap.peek().is_some_and(|min| {
-                record.exectime.total_cmp(&min.0.elapsed_ms) != Ordering::Greater
-            }) {
+            if self
+                .slow_heap
+                .peek()
+                .is_some_and(|min| elapsed_ms.total_cmp(&min.0.elapsed_ms) != Ordering::Greater)
+            {
                 return;
             }
             self.slow_heap.pop();
         }
         self.slow_heap.push(Reverse(SlowSqlEntry {
             sql_text: record.sql.clone(),
-            elapsed_ms: record.exectime,
+            elapsed_ms,
             timestamp: record.ts.clone(),
             source: file_index.map(|idx| (idx, record.sess_id.clone())),
         }));

@@ -44,8 +44,8 @@ src/
 | 命令如何执行 | `src/main.rs` → `src/cli/mod.rs` | 启动运行时、分派命令、决定退出码 |
 | 配置如何生效 | `src/cli/runtime.rs`、`src/config/` | 加载配置、应用 CLI 覆盖、校验、初始化日志 |
 | 配置如何生成 | `src/cli/init.rs` | 集中完成文件写入、交互问答、TOML 渲染 |
-| 一次导出如何运行 | `src/application/engine/mod.rs` | 输入解析 → 事务预扫描 → 执行 → 汇总 |
-| 哪些文件会被导出 | `src/application/preflight.rs`、`src/infrastructure/input/resolver.rs` | 展开路径、排序去重、排除工具自身的诊断日志 |
+| 一次导出如何运行 | `src/cli/export.rs`、`src/application/engine/mod.rs` | 输入解析 → 事务预扫描 → 执行 → 汇总 |
+| 哪些文件会被导出 | `src/application/preflight.rs`、`src/infrastructure/input/resolver.rs`、`input/identity.rs` | 展开路径、按文件身份去重、排除诊断日志并检查写入冲突 |
 | 输入如何解析 | `src/infrastructure/input/mod.rs`、`src/infrastructure/input/adapters/` | 格式识别与按 feature 编译的解析器适配 |
 | 统一记录模型 | `src/domain/model.rs` | 将不同日志格式映射为处理链共用的 `LogRecord` |
 | 单条记录如何处理 | `src/application/engine/record.rs` | 过滤、参数缓存维护、参数回填、导出和错误计数 |
@@ -60,8 +60,8 @@ src/
 main → cli::run
          ├─ init     → cli/init.rs → 配置文件
          ├─ validate → config → cli/validate
-         ├─ stats    → stats/runner → scanner → 聚合结果
-         └─ run      → preflight → engine::run_with_files
+         ├─ stats    → cli/stats.rs → stats/runner → scanner → 聚合结果
+         └─ run      → cli/export.rs → preflight → engine::run_with_files
                          ├─ prepare     事务预扫描
                          ├─ sequential  按文件顺序驱动 RecordWriter
                          │                adapter → LogRecord → pipeline → exporter
@@ -70,24 +70,24 @@ main → cli::run
 ```
 
 - `main.rs` 只调用 CLI 并应用退出码。命令分派和终端错误格式放在 `cli/`，业务模块无需依赖 CLI。
-- CLI 的 `run` 将预检得到的文件列表直接交给导出引擎，因此目录或 glob 只需展开一次。库入口 `engine::run` 和 `stats` 通过 `input::configured_files` 使用相同的排序、去重和诊断日志排除规则。
+- CLI 的 `run` 将预检得到的文件列表直接交给导出引擎，因此目录或 glob 只需展开一次。库入口 `engine::run` 和 `stats` 通过 `input::configured_files` 使用相同的排序、去重和诊断日志排除规则。Unix 使用设备号和 inode，Windows 使用卷序列号和文件索引。检查结束后才初始化文件日志。
 - `infrastructure/input/mod.rs` 根据首个非空白字节选择解析器。`input/adapters/` 将解析器事件转换为统一记录，`input/prefetch.rs` 管理批次队列及后台线程的退出，`input/error.rs` 提供输入诊断。
-- `domain/model.rs` 定义解析器无关的 `LogRecord`。过滤、归一化和导出使用这个模型。统计扫描还从输入适配器接收可选的原始执行耗时（统一为微秒），用于计算 P95 和累计耗时。
+- `domain/model.rs` 定义解析器无关的 `LogRecord`。过滤、归一化和导出使用这个模型。统计扫描还从输入适配器接收可选的原始执行耗时（统一为微秒），用于单次慢 SQL 排名、P95 和累计耗时。
 - 解析器通过 Cargo feature 控制：`sqllog`、`driver-jdbc`、`driver-dm-provider` 和聚合 feature `all-parsers`。新增格式时增加一个 feature、在 `infrastructure/input/adapters/` 增加适配器，并在 `infrastructure/input/mod.rs` 增加格式选择分支即可。
 - `config/` 聚合配置并负责校验，过滤、归一化、字段投影与统计选项由对应功能模块定义。
 - `infrastructure/error.rs` 集中定义结构化错误、严重程度和有界错误统计。
 
 ## 执行路径
 
-CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐文件导出，直接写入配置的单个输出文件。普通文件可由一个解析线程预读，单个写入器按顺序消费。队列最多容纳两个批次，每批最多 512 条，记录容量累计到约 1 MiB 时也会发送。单条超长记录可以超过这一目标。小于 32 KiB 的文件和特殊输入同步读取。在使用 glibc 的 Linux 上，直接将 SQL 日志导出为 CSV 且未启用过滤或参数替换时也采用同步读取。
+CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐文件导出，直接写入配置的单个输出文件。普通文件可由一个解析线程预读，单个写入器按顺序消费。队列最多容纳两个批次，每批最多 512 条，记录容量累计到约 1 MiB 时也会发送。单条超长记录可以超过这一目标。小于 32 KiB 的文件跳过预读。Unix 上的 `input/stdin.rs` 通过系统管道把已缓冲的前缀和后续内容交给按路径打开文件的解析器，驱动解析器探测格式时单独读取首行副本。在使用 glibc 的 Linux 上，直接将 SQL 日志导出为 CSV 且未启用过滤或参数替换时也采用同步读取。
 
 输入切块、输出按行拆分和 CSV 专用并发路径已移除。旧 `max_rows_per_file` 配置会报错，需删除该字段。
 
 ## 记录处理与参数替换
 
-`Pipeline` 通过 `LogProcessor` 链执行过滤；空管道使用快速路径。事务级过滤由 `application/engine/prepare.rs` 预扫描命中的事务 ID，再将结果交给主处理阶段。
+`Pipeline` 通过 `LogProcessor` 链执行过滤；空管道使用快速路径。`application/engine/prepare.rs` 驱动事务预扫描并响应中断。`TransactionMatches` 跨文件收集命中的 ID，结束后将保留集合或排除集合直接移交给 `TransactionSelection`。只配置排除条件时，内存占用随排除的事务数增长。
 
-参数绑定以 session 和 statement 为键，进入下一个文件时清空。即使 PARAMS 记录被过滤，也会更新缓存，后续通过过滤的执行记录仍能回填。`normalizer/params.rs` 解析绑定值，`normalizer/placeholders.rs` 识别引号外的 `?` 和 `:N` 并写入可复用的缓冲区。`domain/pipeline/normalizer.rs` 负责按标签和缓存选择是否回填。
+参数绑定以 session 和 statement 为键，进入下一个文件时清空。即使 PARAMS 记录被过滤，也会更新缓存，后续通过过滤的执行记录仍能回填。空绑定或损坏的绑定会清除当前语句的旧值。`normalizer/params.rs` 解析绑定值，`normalizer/placeholders.rs` 识别引号外的 `?` 和 `:N` 并写入可复用的缓冲区。`domain/pipeline/normalizer.rs` 负责按标签和缓存选择是否回填。
 
 ## 导出与内存
 

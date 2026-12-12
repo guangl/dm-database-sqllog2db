@@ -37,7 +37,7 @@ fn transaction_conditions_apply_per_record_without_prescan() {
     "#,
     )
     .unwrap();
-    let pipeline = build_pipeline(&cfg);
+    let pipeline = build_pipeline(&cfg, None);
     assert!(!pipeline.is_empty());
     let mut record = make_record("U", "127.0.0.1", "1", Some("SEL"));
     assert!(pipeline.run_with_meta(&record));
@@ -61,7 +61,7 @@ fn execution_ids_are_alternatives_to_other_transaction_conditions() {
         "#,
     )
     .unwrap();
-    let pipeline = build_pipeline(&cfg);
+    let pipeline = build_pipeline(&cfg, None);
     let mut record = make_record("U", "127.0.0.1", "1", None);
     for (id, runtime, sql, expected) in [
         (56, 1.0, "SELECT 1", true),
@@ -80,10 +80,10 @@ fn execution_ids_are_alternatives_to_other_transaction_conditions() {
 
 #[test]
 fn test_no_filters_passes_all() {
-    let proc = FilterProcessor::from_feature(&make_feature(
-        IncludeFilters::default(),
-        ExcludeFilters::default(),
-    ));
+    let proc = FilterProcessor::from_feature(
+        &make_feature(IncludeFilters::default(), ExcludeFilters::default()),
+        None,
+    );
     assert!(proc.process_with_meta(&make_record("any", "1.2.3.4", "tx", None)));
 }
 
@@ -93,7 +93,8 @@ fn test_include_username_passes_matching() {
         users: Some(vec!["admin_dba".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("admin_dba", "1.2.3.4", "tx", None)));
     assert!(!proc.process_with_meta(&make_record("guest_01", "1.2.3.4", "tx", None)));
 }
@@ -104,7 +105,8 @@ fn test_include_username_or_semantics() {
         users: Some(vec!["admin_user".into(), "sys_dba".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("admin_user", "ip", "tx", None)));
     assert!(proc.process_with_meta(&make_record("sys_dba", "ip", "tx", None)));
     assert!(!proc.process_with_meta(&make_record("regular_user", "ip", "tx", None)));
@@ -117,7 +119,8 @@ fn test_include_and_semantics_between_fields() {
         ips: Some(vec!["192.168.1.1".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("admin_dba", "192.168.1.1", "tx", None)));
     assert!(!proc.process_with_meta(&make_record("admin_dba", "10.0.0.1", "tx", None)));
     assert!(!proc.process_with_meta(&make_record("sys_user", "192.168.1.1", "tx", None)));
@@ -129,7 +132,8 @@ fn test_include_tag_none_rejected() {
         tags: Some(vec!["SEL".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(!proc.process_with_meta(&make_record("u", "ip", "tx", None)));
     assert!(proc.process_with_meta(&make_record("u", "ip", "tx", Some("SEL"))));
     assert!(!proc.process_with_meta(&make_record("u", "ip", "tx", Some("INS"))));
@@ -144,7 +148,8 @@ fn test_include_trxid_and_semantics() {
         trxids: Some(trxids),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("admin_user", "ip", "TX123", None)));
     assert!(!proc.process_with_meta(&make_record("admin_user", "ip", "TX999", None)));
     assert!(!proc.process_with_meta(&make_record("other_user", "ip", "TX123", None)));
@@ -156,7 +161,8 @@ fn test_exclude_drops_matching_record() {
         users: Some(vec!["guest_01".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(IncludeFilters::default(), exclude));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(IncludeFilters::default(), exclude), None);
     assert!(!proc.process_with_meta(&make_record("guest_01", "1.2.3.4", "tx", None)));
     assert!(proc.process_with_meta(&make_record("admin_dba", "1.2.3.4", "tx", None)));
 }
@@ -168,7 +174,8 @@ fn test_exclude_or_veto_any_hit_drops() {
         ips: Some(vec!["10.0.0.1".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(IncludeFilters::default(), exclude));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(IncludeFilters::default(), exclude), None);
     assert!(!proc.process_with_meta(&make_record("admin", "10.0.0.1", "tx", None)));
     assert!(proc.process_with_meta(&make_record("admin", "192.168.1.1", "tx", None)));
 }
@@ -179,7 +186,8 @@ fn test_exclude_tag_none_retained() {
         tags: Some(vec!["SEL".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(IncludeFilters::default(), exclude));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(IncludeFilters::default(), exclude), None);
     assert!(!proc.process_with_meta(&make_record("u", "ip", "tx", Some("SEL"))));
     assert!(proc.process_with_meta(&make_record("u", "ip", "tx", None)));
     assert!(proc.process_with_meta(&make_record("u", "ip", "tx", Some("INS"))));
@@ -195,7 +203,7 @@ fn test_exclude_veto_wins_over_include() {
         ips: Some(vec!["10.0.0.1".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, exclude));
+    let proc = FilterProcessor::from_feature(&make_feature(include, exclude), None);
     assert!(!proc.process_with_meta(&make_record("admin", "10.0.0.1", "tx", None)));
     assert!(proc.process_with_meta(&make_record("admin", "192.168.1.1", "tx", None)));
     assert!(!proc.process_with_meta(&make_record("sys_user", "192.168.1.1", "tx", None)));
@@ -208,7 +216,8 @@ fn test_timestamp_range_filter() {
         end_ts: Some("2024-06-30".into()),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     let mut record = make_record("u", "ip", "tx", None);
     record.ts = "2024-06-15 10:00:00.000".to_string();
     assert!(proc.process_with_meta(&record));
@@ -224,7 +233,8 @@ fn test_include_session_filter() {
         sessions: Some(vec!["s".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("u", "ip", "tx", None)));
     let mut other = make_record("u", "ip", "tx", None);
     other.sess_id = "other_session".to_string();
@@ -237,7 +247,8 @@ fn test_include_app_filter() {
         apps: Some(vec!["app".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("u", "ip", "tx", None)));
     let mut other = make_record("u", "ip", "tx", None);
     other.appname = "other_app".to_string();
@@ -251,7 +262,8 @@ fn test_include_statement_filter() {
         tags: Some(vec!["SEL".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("u", "ip", "tx", Some("SEL"))));
     // tag 不匹配则拒绝
     assert!(!proc.process_with_meta(&make_record("u", "ip", "tx", Some("INS"))));
@@ -265,7 +277,8 @@ fn test_include_thread_filter() {
         threads: Some(vec!["t".into()]),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(proc.process_with_meta(&make_record("u", "ip", "tx", None)));
     let mut other = make_record("u", "ip", "tx", None);
     other.thrd_id = "other_thread".to_string();
@@ -274,10 +287,10 @@ fn test_include_thread_filter() {
 
 #[test]
 fn test_debug_format() {
-    let proc = FilterProcessor::from_feature(&make_feature(
-        IncludeFilters::default(),
-        ExcludeFilters::default(),
-    ));
+    let proc = FilterProcessor::from_feature(
+        &make_feature(IncludeFilters::default(), ExcludeFilters::default()),
+        None,
+    );
     let debug_str = format!("{proc:?}");
     assert!(debug_str.contains("FilterProcessor"));
 }
@@ -289,13 +302,14 @@ fn test_debug_format() {
 #[test]
 fn test_empty_trxid_sentinel_rejects_all_records() {
     use crate::pipeline::filters::serde_helpers::TrxidSet;
-    // 模拟 merge_found_trxids 运行后 trxids 被初始化为空集合（预扫描无命中）
+    // 模拟预扫描无命中的空集合
     let empty_trxids: TrxidSet = TrxidSet::default();
     let include = IncludeFilters {
         trxids: Some(empty_trxids),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     // 空 trxids sentinel 应拒绝所有记录，而不是放行所有记录
     assert!(
         !proc.process_with_meta(&make_record("any_user", "1.2.3.4", "TX001", None)),
@@ -317,7 +331,8 @@ fn test_nonempty_trxid_set_filters_correctly() {
         trxids: Some(trxids),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     assert!(
         proc.process_with_meta(&make_record("any_user", "1.2.3.4", "TX_MATCH", None)),
         "trxid 匹配时应通过过滤器"
@@ -335,7 +350,8 @@ fn regression_end_ts_includes_entire_final_second() {
         end_ts: Some("2025-01-15 10:30:28".into()),
         ..Default::default()
     };
-    let proc = FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()));
+    let proc =
+        FilterProcessor::from_feature(&make_feature(include, ExcludeFilters::default()), None);
     let mut record = make_record("u", "ip", "tx", None);
     for (time, accepted) in [
         ("27.999", false),

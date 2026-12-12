@@ -115,9 +115,23 @@ fn test_handle_run_empty_dir_returns_no_files_found() {
 }
 
 #[test]
-#[cfg(not(target_os = "windows"))]
-#[ignore = "stdin tty behavior is non-deterministic in CI; covered indirectly by C3"]
-fn test_handle_run_empty_dir_unix_behavior() {}
+#[cfg(unix)]
+fn empty_directory_and_blank_stdin_leave_result_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out.csv");
+    std::fs::write(&output, "previous export").unwrap();
+    assert_cmd::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+        .current_dir(dir.path())
+        .env_remove("SQLLOG2DB_CONFIG")
+        .args(["run", ".", "-o", "out.csv"])
+        .write_stdin(" \t\r\n")
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "No log files found matching inputs",
+        ));
+    assert_eq!(std::fs::read(output).unwrap(), b"previous export");
+}
 
 #[test]
 fn default_csv_preserves_source_duration_and_unit() {
@@ -1472,39 +1486,23 @@ fn test_cli_legacy_path_key_rejected() {
         .stderr(contains("hint:"));
 }
 
-/// C4: glob with no matching files — allows either stdin fallback (Unix no-tty)
-/// or `NoFilesFound` (Windows or explicit tty). Both are valid behaviors.
 #[test]
-fn test_cli_input_flag_with_glob_no_match_behavior() {
-    use assert_cmd::Command;
+fn unmatched_glob_and_empty_stdin_report_no_files() {
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = make_run_only_config_file(dir.path(), "out.csv");
-    let nonexistent_glob = dir.path().join("nonexistent_*.log");
-
-    let output = Command::cargo_bin("sqllog2db")
-        .unwrap()
-        .arg("run")
-        .arg("-c")
-        .arg(&cfg_path)
-        .arg("--input")
-        .arg(&nonexistent_glob)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let success = output.status.success();
-    // Three valid behaviors:
-    // 1. stdin fallback (Unix no-tty): exit 0, program reads /dev/stdin (EOF) and completes
-    // 2. NoFilesFound: exit non-zero, stderr contains NoFilesFound text + hint
-    // 3. stdin iter fails (2.0.3+): exit non-zero, parser fails to seek /dev/stdin
-    let stdin_iter_fail = stderr.contains("/dev/stdin") || stderr.contains("stdin");
-    assert!(
-        success
-            || (stderr.contains("No log files found matching inputs") && stderr.contains("hint:"))
-            || stdin_iter_fail,
-        "expected stdin fallback (exit 0) OR NoFilesFound+hint (non-zero) OR stdin iter error; exit_code={:?}, stderr={}",
-        output.status.code(),
-        stderr
-    );
+    assert_cmd::Command::new(env!("CARGO_BIN_EXE_sqllog2db"))
+        .current_dir(dir.path())
+        .args(["run", "-c"])
+        .arg(cfg_path)
+        .args(["--input", "nonexistent_*.log"])
+        .write_stdin("")
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "No log files found matching inputs",
+        ))
+        .stderr(predicates::str::contains("hint:"));
+    assert!(!dir.path().join("out.csv").exists());
 }
 
 // ── stats subcommand tests ────────────────────────────────────────────────────

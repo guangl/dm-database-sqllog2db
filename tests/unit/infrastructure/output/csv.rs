@@ -739,3 +739,66 @@ fn default_and_projected_rows_preserve_column_values_and_sql_quoting() {
         b"\"SELECT \"\"x\"\", 1\",\"SELECT \"\"x\"\", ?\",\"SELECT \"\"x\"\", 1\"\n",
     );
 }
+
+#[test]
+fn text_columns_escape_csv_delimiters_in_both_encoding_paths() {
+    let record = LogRecord {
+        username: "a,b".into(),
+        appname: "x\"y".into(),
+        statement: "a\rb\nc".into(),
+        ..Default::default()
+    };
+    let mut row = super::row::CsvRow::new();
+    let fields = vec![
+        OutputField::Username,
+        OutputField::Statement,
+        OutputField::AppName,
+    ];
+    let projection = Projection::new(fields, false);
+    assert_eq!(
+        row.encode(&record, None, &projection, false),
+        b"\"a,b\",\"a\rb\nc\",\"x\"\"y\"\n"
+    );
+    let default = Projection::from_config(None, false);
+    assert_eq!(
+        row.encode(&record, None, &default, false),
+        b",0,,,\"a,b\",,\"a\rb\nc\",\"x\"\"y\",,,\"\"\n"
+    );
+}
+
+#[test]
+fn append_separates_an_unterminated_last_row_without_adding_blank_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("append.csv");
+    std::fs::write(&path, "username\r\nold").unwrap();
+    let mut exporter = CsvExporter::new(&path);
+    exporter.write_mode = super::WriteMode::Append;
+    exporter.projection = Projection::new(vec![OutputField::Username], false);
+    exporter.initialize().unwrap();
+    exporter.finalize().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"username\r\nold");
+    exporter.initialize().unwrap();
+    exporter
+        .export(&LogRecord {
+            username: "new".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    exporter.finalize().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"username\r\nold\nnew\n");
+}
+
+#[test]
+fn direct_exporter_cannot_truncate_when_overwrite_is_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("previous.csv");
+    std::fs::write(&path, "keep").unwrap();
+    let mut exporter = CsvExporter::from_config(&crate::config::CsvExporterConfig {
+        file: path.display().to_string(),
+        overwrite: false,
+        append: false,
+        ..Default::default()
+    });
+    assert!(exporter.initialize().is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"keep");
+}

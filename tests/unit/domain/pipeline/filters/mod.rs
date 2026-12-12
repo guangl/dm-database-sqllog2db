@@ -51,35 +51,49 @@ fn test_has_transaction_filters_with_exec_ids() {
     assert!(f.has_transaction_filters());
 }
 
-// ── merge_found_trxids ─────────────────────────────────────
+use super::transaction::{TransactionMatches, TransactionSelection};
+use crate::model::LogRecord;
+
 #[test]
-fn test_merge_found_trxids_empty_list_initializes_sentinel() {
-    // 空列表时仍应初始化空集合（sentinel），使 has_filters() 返回 true，
-    // 确保预扫描无命中时 FilterProcessor 进入 pipeline 并拒绝所有记录（CR-01 修复）
-    let mut f = FiltersFeature::default();
-    f.include.users = Some(vec!["USER".into()]);
-    f.merge_found_trxids(vec![]);
-    let trxids = f
-        .include
-        .trxids
-        .as_ref()
-        .expect("trxids 应已初始化为 Some（空集合）");
-    assert!(trxids.is_empty(), "空列表时集合应为空");
+fn prescan_with_no_included_match_rejects_everything() {
+    let mut feature = FiltersFeature::default();
+    feature.include.sql = Some(vec!["keep".into()]);
+    let selected = TransactionMatches::new(&feature).finish();
+    assert!(matches!(selected, TransactionSelection::Only(ids) if ids.is_empty()));
 }
 
 #[test]
-fn test_merge_found_trxids_adds_to_set() {
-    let mut f = FiltersFeature::default();
-    f.include.users = Some(vec!["USER".into()]);
-    f.merge_found_trxids(vec!["TX1".to_string(), "TX2".to_string()]);
-    let trxids = f.include.trxids.unwrap();
-    assert!(trxids.contains("TX1"));
-    assert!(trxids.contains("TX2"));
-}
-
-impl FiltersFeature {
-    #[must_use]
-    pub fn has_filters(&self) -> bool {
-        self.include.has_filters() || self.exclude.has_filters() || self.has_transaction_filters()
+fn prescan_combines_explicit_ids_with_matches_and_applies_vetoes_last() {
+    let mut feature = FiltersFeature::default();
+    feature.include.trxids = Some(["given".into(), "veto".into()].into());
+    feature.include.sql = Some(vec!["keep".into()]);
+    feature.exclude.sql = Some(vec!["skip".into()]);
+    let mut scan = TransactionMatches::new(&feature);
+    for (id, sql) in [("veto", "skip"), ("found", "keep"), ("veto", "keep")] {
+        scan.observe(LogRecord {
+            trxid: id.into(),
+            sql: sql.into(),
+            ..Default::default()
+        });
     }
+    assert!(
+        matches!(scan.finish(), TransactionSelection::Only(ids) if ids == ["found".into(), "given".into()].into())
+    );
+}
+
+#[test]
+fn exclude_only_prescan_retains_just_the_vetoes() {
+    let mut feature = FiltersFeature::default();
+    feature.exclude.exec_ids = Some([42].into());
+    let mut scan = TransactionMatches::new(&feature);
+    for id in 0..1000 {
+        scan.observe(LogRecord {
+            trxid: id.to_string(),
+            exec_id: id,
+            ..Default::default()
+        });
+    }
+    assert!(
+        matches!(scan.finish(), TransactionSelection::Except(ids) if ids == ["42".into()].into())
+    );
 }

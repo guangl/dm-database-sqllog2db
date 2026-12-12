@@ -6,6 +6,7 @@ use crate::error::{ConfigError, ExportError, ParserError};
 #[test]
 fn test_exit_code_clean() {
     let stats = ErrorStats::default();
+    assert_eq!(export_exit_code(&stats), 0);
     assert!(!stats.has_errors());
     assert!(!stats.has_fatal());
 }
@@ -14,6 +15,7 @@ fn test_exit_code_clean() {
 fn test_exit_code_partial_errors() {
     let mut stats = ErrorStats::default();
     stats.add_parse_error();
+    assert_eq!(export_exit_code(&stats), EXIT_PARTIAL);
     assert!(stats.has_errors());
     assert!(!stats.has_fatal());
 }
@@ -22,6 +24,7 @@ fn test_exit_code_partial_errors() {
 fn test_exit_code_fatal_error() {
     let mut stats = ErrorStats::default();
     stats.set_fatal("test fatal".into());
+    assert_eq!(export_exit_code(&stats), EXIT_FATAL);
     assert!(stats.has_fatal());
 }
 

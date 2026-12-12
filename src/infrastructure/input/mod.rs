@@ -12,10 +12,17 @@ mod driver_log;
 mod sql_log;
 
 mod error;
+mod identity;
 mod prefetch;
 mod resolver;
+#[cfg(unix)]
+mod stdin;
+
+#[cfg(unix)]
+pub(crate) use stdin::{STDIN, has_stdin};
 
 pub(crate) use error::InputParseError;
+pub(crate) use identity::Purpose;
 pub(crate) use resolver::{InputFiles, configured_files};
 
 use crate::model::LogRecord;
@@ -34,6 +41,17 @@ const MIN_PREFETCH_BYTES: u64 = 32 * 1024;
 enum InputFormat {
     SqlLog,
     DriverLog,
+}
+
+impl InputFormat {
+    fn from_prefix(bytes: &[u8]) -> Option<Self> {
+        let first = bytes.iter().find(|byte| !byte.is_ascii_whitespace())?;
+        Some(if *first == b'[' {
+            Self::DriverLog
+        } else {
+            Self::SqlLog
+        })
+    }
 }
 
 /// Open one input through the adapter selected by the first non-empty record.
@@ -95,15 +113,8 @@ fn detect_format(mut reader: impl Read) -> io::Result<InputFormat> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
-        if let Some(first) = buffer[..count]
-            .iter()
-            .find(|byte| !byte.is_ascii_whitespace())
-        {
-            return Ok(if *first == b'[' {
-                InputFormat::DriverLog
-            } else {
-                InputFormat::SqlLog
-            });
+        if let Some(format) = InputFormat::from_prefix(&buffer[..count]) {
+            return Ok(format);
         }
     }
 }
@@ -114,6 +125,10 @@ pub(crate) fn export_records(
     path: &Path,
     plain_csv: bool,
 ) -> Result<RecordIterator, InputParseError> {
+    #[cfg(unix)]
+    if path == Path::new(STDIN) {
+        return stdin::open();
+    }
     let format = detect_input_format(path)?;
     let records = open_with_format(path, format)?;
     // With glibc, passing heap-owned SQL fields between threads costs more than
