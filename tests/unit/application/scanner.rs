@@ -43,11 +43,16 @@ fn scan_files_skips_malformed_record_and_continues() {
 
     let mut seen = 0;
     let mut stats = ErrorStats::default();
-    scan_files(&[mixed], &mut |_, _, _| seen += 1, &mut stats);
+    crate::logging::tests::ensure_test_logger();
+    scan_files(
+        &[dir.path().join("missing.log"), mixed],
+        &mut |_, _, _| seen += 1,
+        &mut stats,
+    );
 
     assert_eq!(seen, 1, "valid records after a malformed one must survive");
-    assert_eq!(stats.parse_errors, 1);
-    assert_eq!(stats.total_errors, 1);
+    assert_eq!(stats.parse_errors, 2);
+    assert_eq!(stats.total_errors, 2);
 }
 
 #[test]

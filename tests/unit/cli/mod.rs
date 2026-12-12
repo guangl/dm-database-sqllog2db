@@ -1,12 +1,12 @@
 use super::runtime::{apply_cli_inputs_to_config, load_config};
 use super::*;
-use crate::cli::runtime::apply_verbosity_to_config;
+use crate::error::ErrorStats;
 use crate::error::{ConfigError, ExportError, ParserError};
 
 #[test]
 fn test_exit_code_clean() {
     let stats = ErrorStats::default();
-    assert_eq!(export_exit_code(&stats), 0);
+    assert_eq!(export::exit_code(&stats), 0);
     assert!(!stats.has_errors());
     assert!(!stats.has_fatal());
 }
@@ -15,7 +15,7 @@ fn test_exit_code_clean() {
 fn test_exit_code_partial_errors() {
     let mut stats = ErrorStats::default();
     stats.add_parse_error();
-    assert_eq!(export_exit_code(&stats), EXIT_PARTIAL);
+    assert_eq!(export::exit_code(&stats), 1);
     assert!(stats.has_errors());
     assert!(!stats.has_fatal());
 }
@@ -24,7 +24,7 @@ fn test_exit_code_partial_errors() {
 fn test_exit_code_fatal_error() {
     let mut stats = ErrorStats::default();
     stats.set_fatal("test fatal".into());
-    assert_eq!(export_exit_code(&stats), EXIT_FATAL);
+    assert_eq!(export::exit_code(&stats), 2);
     assert!(stats.has_fatal());
 }
 
@@ -80,7 +80,7 @@ fn test_error_suggestion_for_export_write_failed() {
 #[test]
 fn verbosity_does_not_enable_file_logging() {
     let mut cfg = Config::default();
-    apply_verbosity_to_config(&mut cfg, true, false);
+    Verbosity::Verbose.apply(&mut cfg);
     assert!(cfg.logging.is_none());
 }
 
@@ -90,7 +90,7 @@ fn test_apply_verbosity_quiet() {
         logging: Some(crate::config::LoggingConfig::default()),
         ..Config::default()
     };
-    apply_verbosity_to_config(&mut cfg, false, true);
+    Verbosity::Quiet.apply(&mut cfg);
     assert_eq!(cfg.logging.as_ref().unwrap().level, "error");
 }
 
@@ -101,7 +101,7 @@ fn test_apply_verbosity_not_quiet() {
         ..Config::default()
     };
     let original = cfg.logging.as_ref().unwrap().level.clone();
-    apply_verbosity_to_config(&mut cfg, false, false);
+    Verbosity::Normal.apply(&mut cfg);
     assert_eq!(cfg.logging.as_ref().unwrap().level, original);
 }
 
@@ -111,7 +111,7 @@ fn test_apply_verbosity_verbose_sets_debug() {
         logging: Some(crate::config::LoggingConfig::default()),
         ..Config::default()
     };
-    apply_verbosity_to_config(&mut cfg, true, false);
+    Verbosity::Verbose.apply(&mut cfg);
     assert_eq!(cfg.logging.as_ref().unwrap().level, "debug");
 }
 
@@ -186,17 +186,10 @@ fn test_error_print_format_uses_hint_prefix() {
     );
 }
 
-// IN-02: Interrupted is excluded from format_error_output by a matches! guard in main().
-// This test documents that the guard fires (i.e. the condition is true for Interrupted)
-// and that if format_error_output were called it would emit a [CRITICAL] hint line —
-// confirming that the guard is necessary to suppress it.
 #[test]
-fn test_interrupted_matches_guard_is_true() {
+fn interruption_has_its_own_exit_code() {
+    assert_eq!(finish(Err(Error::Interrupted)), 130);
     let e = Error::Interrupted;
-    assert!(
-        matches!(e, Error::Interrupted),
-        "Interrupted variant must match the guard used in main()"
-    );
     // If the guard were bypassed, format_error_output would produce a hint:
     let formatted = format_error_output(&e);
     assert!(
@@ -227,5 +220,22 @@ fn test_format_error_output_config_parse_failed_is_critical() {
     assert!(
         !formatted.contains("Suggestion:"),
         "should not use old Suggestion: prefix, got: {formatted}"
+    );
+}
+
+#[test]
+fn cli_distinguishes_interruption_and_io_failure() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    export::interrupt_callback(flag.clone())();
+    assert!(flag.load(Ordering::Acquire));
+    assert_eq!(finish(Err(Error::Interrupted)), 130);
+    assert_eq!(finish(Ok(7)), 7);
+    assert_eq!(
+        finish(Err(Error::Io(std::io::Error::other("failed")))),
+        EXIT_FATAL
     );
 }

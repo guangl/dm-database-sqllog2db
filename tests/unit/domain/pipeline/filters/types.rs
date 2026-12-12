@@ -1,4 +1,5 @@
 use super::*;
+use crate::pipeline::filters::{FilterProcessor, transaction::TransactionFilters};
 #[derive(Deserialize)]
 struct Wrapper {
     filter: FiltersFeature,
@@ -23,7 +24,7 @@ fn groups_read_all_conditions() {
         "#
         ))
         .unwrap();
-        assert!(cfg.filter.has_transaction_filters());
+        assert!(!TransactionFilters::new(&cfg.filter).is_empty());
         if group == "include" {
             assert!(cfg.filter.include.has_filters());
             assert_eq!(cfg.filter.include.min_runtime_ms, Some(1.5));
@@ -40,7 +41,7 @@ fn groups_read_all_conditions() {
 fn empty_lists_are_inactive() {
     let cfg: Wrapper = toml::from_str("[filter.include]\ntrxids = []\nexec_ids = []\nsql = []\n[filter.exclude]\nexec_ids = []\nsql = []").unwrap();
     assert!(cfg.filter.include.trxids.is_none());
-    assert!(!cfg.filter.has_filters());
+    assert!(FilterProcessor::compile(&cfg.filter).is_none());
 }
 
 #[test]

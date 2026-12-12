@@ -29,14 +29,15 @@ fn test_slow_sql_top_n_limit() {
 }
 
 #[test]
-fn test_slow_sql_includes_zero_and_negative_elapsed() {
+fn test_slow_sql_includes_zero_but_skips_negative_elapsed() {
     let mut acc = StatsAccumulator::new(5, None, None);
     acc.update(&make_record("SELECT A", 0.0, "2025-01-01"));
     acc.update(&make_record("SELECT B", -1.0, "2025-01-02"));
     acc.update(&make_record("SELECT C", 5.0, "2025-01-03"));
 
     let (slow, _) = acc.into_results();
-    assert_eq!(slow.len(), 3, "all 3 records should be included (D-12)");
+    assert_eq!(slow.len(), 2);
+    assert_eq!(slow[1].elapsed_ms, 0);
 }
 
 #[test]
@@ -228,4 +229,25 @@ fn total_time_rounds_after_summing_fractional_microseconds() {
     // The percentage denominator keeps all 1.75 µs, including the other pattern.
     assert!((row.stats.total_elapsed_us - 0.75).abs() < f64::EPSILON);
     assert!((results.total_elapsed_us - 1.75).abs() < f64::EPSILON);
+}
+
+#[test]
+fn slow_heap_equality_uses_elapsed_time_only() {
+    let entry = |sql: &str| RankedSlowSql {
+        row: SlowSqlRow {
+            sql_text: sql.into(),
+            elapsed_ms: 1.0,
+            timestamp: String::new(),
+        },
+        source: None,
+    };
+    assert_eq!(entry("a"), entry("b"));
+}
+
+#[test]
+fn missing_duration_counts_calls_without_adding_a_timing_sample() {
+    let mut acc = StatsAccumulator::for_report(StatsConfig::default(), true);
+    acc.update_from(&make_record("SELECT 1", 0.0, "2025-01-01"), None, None);
+    assert_eq!(acc.counts.missing_timing, 1);
+    assert!(acc.slow_heap.is_empty());
 }

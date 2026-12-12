@@ -284,6 +284,86 @@ fn regression_placeholder_style_and_sql_comments() {
 }
 
 #[test]
+fn binding_slots_follow_sequence_numbers_and_reject_duplicates_or_gaps() {
+    let params =
+        parse_params("PARAMS(SEQNO, TYPE, DATA)={(1, VARCHAR, 'B'),(0, VARCHAR, 'A')}").unwrap();
+    assert_eq!(apply_params("SELECT ?,?", &params, false), "SELECT 'A','B'");
+    assert_eq!(
+        apply_params("SELECT :2,:1", &params, true),
+        "SELECT 'B','A'"
+    );
+    for invalid in [
+        "(0, DEC, 1),(0, DEC, 2)",
+        "(2, DEC, 3)",
+        "(x, DEC, 4)",
+        "(18446744073709551615, DEC, 5)",
+    ] {
+        assert!(parse_params(&format!("PARAMS(SEQNO, TYPE, DATA)={{{invalid}}}")).is_none());
+    }
+}
+
+#[test]
+fn failed_rebind_invalidates_only_the_affected_statement() {
+    let mut buffer = ParamBuffer::new();
+    let mut record = LogRecord::default();
+    for statement in ["keep", "stale"] {
+        statement.clone_into(&mut record.statement);
+        cache_params(
+            &record,
+            "PARAMS(SEQNO, TYPE, DATA)={(0, VARCHAR, 'alice')}",
+            &mut buffer,
+        );
+    }
+    cache_params(
+        &record,
+        "PARAMS(SEQNO, TYPE, DATA)={(0, VARCHAR, 'bob)}",
+        &mut buffer,
+    );
+    record.tag = Some("SEL".into());
+    let tags = vec!["SEL".into()];
+    let mut scratch = vec![];
+    assert_eq!(
+        compute_normalized(&record, "SELECT ?", &mut buffer, &tags, None, &mut scratch),
+        None
+    );
+    "keep".clone_into(&mut record.statement);
+    assert_eq!(
+        compute_normalized(&record, "SELECT ?", &mut buffer, &tags, None, &mut scratch),
+        Some("SELECT 'alice'")
+    );
+}
+
+#[test]
+fn skips_missing_slots_and_reports_long_unicode_mismatch() {
+    let mut record = LogRecord::default();
+    let mut params = ParamBuffer::new();
+    let mut scratch = Vec::new();
+    let tags = vec!["SEL".into()];
+    cache_params(
+        &record,
+        "PARAMS(SEQNO, TYPE, DATA)={(0, DEC, 1)}",
+        &mut params,
+    );
+    record.tag = Some("SEL".into());
+    for sql in [
+        "SELECT 2".to_owned(),
+        format!("SELECT {},?,?", "列".repeat(92)),
+    ] {
+        assert!(
+            compute_normalized(&record, &sql, &mut params, &tags, None, &mut scratch).is_none()
+        );
+    }
+    assert_eq!(count_placeholders("select ? - 3 / 5"), (1, false));
+}
+
+#[test]
+fn malformed_initial_binding_does_not_create_a_session() {
+    let mut buffer = ParamBuffer::new();
+    cache_params(&LogRecord::default(), "PARAMS(incomplete", &mut buffer);
+    assert!(buffer.is_empty());
+}
+
+#[test]
 fn malformed_rebinding_invalidates_only_the_affected_statement() {
     let mut buffer = ParamBuffer::new();
     let mut record = LogRecord::default();

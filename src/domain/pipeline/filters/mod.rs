@@ -1,4 +1,4 @@
-//! Filters 模块：过滤器类型、impl 方法、test 套件分文件组织。
+//! Compile metadata and transaction filters independently of the input source.
 
 mod matcher;
 mod processor;
@@ -10,7 +10,6 @@ pub mod types;
 #[path = "../../../../tests/unit/domain/pipeline/filters/mod.rs"]
 mod tests;
 
-pub(crate) use processor::build_pipeline;
+pub(crate) use processor::FilterProcessor;
 
-// pub: required by tests/integration.rs
 pub use types::FiltersFeature;

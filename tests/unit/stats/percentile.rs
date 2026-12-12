@@ -75,3 +75,13 @@ fn histogram_distinguishes_zero_subnormal_and_normal_ranges() {
         std::iter::repeat_n(smallest, 96).chain(std::iter::repeat_n(largest_subnormal, 5));
     assert_eq!(p95(samples), Some(smallest));
 }
+
+#[test]
+#[should_panic(expected = "bin counts sum")]
+fn inconsistent_histogram_fails_instead_of_returning_an_invented_percentile() {
+    let _ = super::P95 {
+        count: 1,
+        samples: super::Samples::Histogram(std::collections::BTreeMap::default()),
+    }
+    .finish();
+}

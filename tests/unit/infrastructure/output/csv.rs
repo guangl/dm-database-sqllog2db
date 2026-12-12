@@ -741,6 +741,98 @@ fn default_and_projected_rows_preserve_column_values_and_sql_quoting() {
 }
 
 #[test]
+fn append_accepts_crlf_header_with_filtered_and_repeated_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("append.csv");
+    std::fs::write(&path, b"sql,ep,sql\r\n").unwrap();
+    let mut exporter = CsvExporter::with_projection(
+        &crate::config::CsvExporterConfig {
+            file: path.to_string_lossy().into_owned(),
+            append: true,
+            include_performance_metrics: false,
+            ..Default::default()
+        },
+        Projection::new(
+            vec![
+                OutputField::ExecTimeUs,
+                OutputField::Sql,
+                OutputField::Ep,
+                OutputField::NormalizedSql,
+                OutputField::Sql,
+            ],
+            false,
+        ),
+    );
+    exporter.initialize().unwrap();
+    exporter
+        .export(&LogRecord {
+            ep: 3,
+            sql: "SELECT 1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    exporter.finalize().unwrap();
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        b"sql,ep,sql\r\n\"SELECT 1\",3,\"SELECT 1\"\n"
+    );
+}
+
+#[test]
+fn csv_writer_surfaces_open_write_and_flush_failures() {
+    use std::io::BufWriter;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let mut csv = CsvExporter::new(&path);
+    assert!(
+        csv.export(&LogRecord::default())
+            .unwrap_err()
+            .to_string()
+            .contains("not initialized")
+    );
+    assert!(
+        CsvExporter::new(dir.path())
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("open failed")
+    );
+    std::fs::write(&path, "unchanged").unwrap();
+    assert!(
+        CsvExporter::new(path.join("dir/out.csv"))
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("create dir failed")
+    );
+    let readonly = || std::fs::File::open(&path).unwrap();
+    csv.writer = Some(BufWriter::with_capacity(1, readonly()));
+    assert!(
+        csv.export(&LogRecord::default())
+            .unwrap_err()
+            .to_string()
+            .contains("write failed")
+    );
+    csv.writer = Some(BufWriter::new(readonly()));
+    csv.export(&LogRecord::default()).unwrap();
+    assert!(
+        csv.finalize()
+            .unwrap_err()
+            .to_string()
+            .contains("flush failed")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
+    csv.initialize().unwrap();
+    drop(csv);
+    assert!(std::fs::read_to_string(path).unwrap().starts_with("ts,"));
+}
+
+#[test]
+fn csv_finalize_is_safe_before_initialization() {
+    CsvExporter::new("unused.csv").finalize().unwrap();
+}
+
+#[test]
 fn text_columns_escape_csv_delimiters_in_both_encoding_paths() {
     let record = LogRecord {
         username: "a,b".into(),

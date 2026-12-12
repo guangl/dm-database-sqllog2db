@@ -189,3 +189,110 @@ fn test_validate_accepts_none_stats_time() {
     // stats 默认全 None，不应触发验证错误
     assert!(cfg.validate().is_ok());
 }
+
+#[test]
+fn stats_skips_invalid_output_options_but_still_checks_shared_settings() {
+    let mut cfg = default_config();
+    cfg.exporter.csv.as_mut().unwrap().file.clear();
+    cfg.output = Some(OutputConfig {
+        fields: Some(vec!["unknown".into()]),
+    });
+    assert!(cfg.validate_for_stats().is_ok());
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("exporter.csv.file")
+    );
+    let logging = cfg.logging.as_mut().unwrap();
+    "OFF".clone_into(&mut logging.level);
+    for result in [cfg.validate(), cfg.validate_for_stats()] {
+        assert!(matches!(
+            result,
+            Err(Error::Config(ConfigError::InvalidLogLevel { .. }))
+        ));
+    }
+}
+
+#[test]
+fn invalid_destinations_and_malformed_time_components_are_rejected() {
+    let mut cfg = default_config();
+    cfg.error = Some(crate::config::ErrorLogConfig { file: " ".into() });
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("error.file")
+    );
+    cfg.error = None;
+    cfg.exporter.csv.as_mut().unwrap().overwrite = false;
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("overwrite")
+    );
+    cfg.exporter.csv = None;
+    cfg.exporter.parquet = Some(crate::config::ParquetExporterConfig {
+        file: " ".into(),
+        ..Default::default()
+    });
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("parquet.file")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(Config::from_file(dir.path()), Err(Error::Io(_))));
+    assert!(matches!(
+        Config::from_file(dir.path().join("missing").as_path()),
+        Err(Error::Config(ConfigError::NotFound(_)))
+    ));
+    for t in [
+        "日期",
+        "abcd-12-12",
+        "2024-ab-12",
+        "2024-12-xx",
+        "2024-12-15 11:22:3x",
+    ] {
+        assert!(crate::domain::time_range::validate_time_str(t).is_err());
+    }
+}
+
+#[test]
+fn stats_validation_propagates_each_invalid_section() {
+    for invalid in [
+        "[logging]\nlevel='bogus'",
+        "[stats]\nfrom='invalid'",
+        "[error]\nfile=' '",
+    ] {
+        let cfg: Config =
+            toml::from_str(&format!("[sqllog]\ninputs=['a.log']\n{invalid}")).unwrap();
+        assert!(cfg.validate_for_stats().is_err());
+    }
+    assert!(Config::default().validate_for_stats().is_err());
+    for date in ["2000-02-29", "1900-02-29"] {
+        assert_eq!(
+            crate::domain::time_range::validate_time_str(date).is_ok(),
+            date.starts_with("2000")
+        );
+    }
+}
+
+#[test]
+fn parquet_rejects_an_entirely_disabled_projection() {
+    let mut cfg = default_config();
+    cfg.exporter.csv = None;
+    cfg.exporter.parquet = Some(crate::config::ParquetExporterConfig::default());
+    cfg.validate().unwrap();
+    cfg.output = Some(OutputConfig {
+        fields: Some(vec!["normalized_sql".into()]),
+    });
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("no columns remain")
+    );
+}

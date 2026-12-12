@@ -7,22 +7,13 @@ use std::path::Path;
 /// 返回所有警告/错误，调用方决定是否中止。
 #[must_use]
 pub fn check(cfg: &Config) -> PreflightResult {
-    check_with_config_path(cfg, None)
-}
-
-pub(crate) fn check_with_config_path(cfg: &Config, config_path: Option<&Path>) -> PreflightResult {
     let mut result = PreflightResult::default();
     let mut files = InputFiles::default();
     for input in &cfg.sqllog.inputs {
         check_log_path(input, &mut files, &mut result);
     }
-    match files.finish(cfg, crate::input::Purpose::Export, config_path) {
-        Ok(files) => result.files = files,
-        Err(e) => result.errors.push(e.to_string()),
-    }
-    if !result.has_errors() {
-        check_output_writable(cfg, &mut result);
-    }
+    result.files = files.finish(cfg);
+    check_output_writable(cfg, &mut result);
     result
 }
 

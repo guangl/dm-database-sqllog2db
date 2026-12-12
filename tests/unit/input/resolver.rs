@@ -8,7 +8,7 @@ fn resolve_inputs(inputs: Vec<String>) -> Result<Vec<PathBuf>> {
         },
         ..Config::default()
     };
-    configured_files(&cfg, crate::input::Purpose::Export, None)
+    configured_files(&cfg)
 }
 
 #[test]
@@ -140,6 +140,20 @@ fn test_log_files_multi_input_mixes_file_dir_glob() {
 }
 
 #[test]
+fn directory_and_special_input_errors_keep_path_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("vanished");
+    let err = super::scan_directory(&missing).unwrap_err();
+    assert!(err.to_string().contains("vanished"));
+    let file = dir.path().join("plain");
+    std::fs::write(&file, "").unwrap();
+    let err = super::expand_single(file.join("child").to_str().unwrap()).unwrap_err();
+    assert!(err.to_string().contains("child"));
+    #[cfg(unix)]
+    assert!(super::expand_single("/dev/null").is_err());
+}
+
+#[test]
 fn literal_brackets_take_priority_over_glob_syntax() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("sql[1].log");
@@ -149,4 +163,13 @@ fn literal_brackets_take_priority_over_glob_syntax() {
         resolve_inputs(vec![file.display().to_string()]).unwrap(),
         [file]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_parent_must_not_hide_a_dangling_link() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing", dir.path().join("alias")).unwrap();
+    let alias = dir.path().join("new/../alias");
+    assert!(super::check_destination("logging.file", &alias, &dir.path().join("result")).is_err());
 }

@@ -81,7 +81,7 @@ fn default_row_group_rows() -> usize {
 impl Default for ParquetExporterConfig {
     fn default() -> Self {
         Self {
-            file: "outputs/sqllog.parquet".to_string(),
+            file: Self::DEFAULT_FILE.to_owned(),
             overwrite: true,
             compression: ParquetCompression::Zstd,
             row_group_rows: default_row_group_rows(),
@@ -90,6 +90,8 @@ impl Default for ParquetExporterConfig {
 }
 
 impl ParquetExporterConfig {
+    pub(crate) const DEFAULT_FILE: &'static str = "outputs/sqllog.parquet";
+
     /// 校验 Parquet 输出路径和 row group 大小。
     ///
     /// # Errors
@@ -130,7 +132,7 @@ pub struct CsvExporterConfig {
 impl Default for CsvExporterConfig {
     fn default() -> Self {
         Self {
-            file: "outputs/sqllog.csv".to_string(),
+            file: Self::DEFAULT_FILE.to_owned(),
             overwrite: true,
             append: false,
             include_performance_metrics: true,
@@ -139,6 +141,8 @@ impl Default for CsvExporterConfig {
 }
 
 impl CsvExporterConfig {
+    pub(crate) const DEFAULT_FILE: &'static str = "outputs/sqllog.csv";
+
     /// 校验 CSV 导出器配置。
     ///
     /// # Errors

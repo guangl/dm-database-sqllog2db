@@ -25,7 +25,7 @@ pub struct LogRecord {
     pub thrd_id: String,
     /// Database user, when available.
     pub username: String,
-    /// Transaction or source execution identifier.
+    /// Transaction or source execution identifier. Empty when unavailable.
     pub trxid: String,
     /// Statement or method identifier.
     pub statement: String,
@@ -45,7 +45,19 @@ pub struct LogRecord {
     pub exec_id: i64,
 }
 
+pub(crate) const JDBC_PREFIX: &str = "\0jdbc:";
+pub(crate) const PROVIDER_PREFIX: &str = "\0provider:";
+
 impl LogRecord {
+    // Driver execution IDs and server transaction IDs are different namespaces.
+    // Only the internal prescan key carries the prefix, never exported values.
+    pub(crate) fn transaction_id(&self) -> &str {
+        self.trxid
+            .strip_prefix(JDBC_PREFIX)
+            .or_else(|| self.trxid.strip_prefix(PROVIDER_PREFIX))
+            .unwrap_or(&self.trxid)
+    }
+
     pub(crate) fn exec_time_ms(&self) -> Option<i64> {
         match self.source_duration {
             Some(SourceDuration::Milliseconds(value)) => Some(value),

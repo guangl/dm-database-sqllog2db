@@ -66,23 +66,60 @@ impl NormalizeConfig {
 /// between binding and execution under autocommit.
 pub type ParamBuffer = HashMap<String, HashMap<String, Arc<Vec<ParamValue>>>>;
 
+/// Reuse the substitution buffer across files while keeping bindings file-local.
+pub(crate) struct Normalizer<'a> {
+    tags: &'a [String],
+    placeholder: Option<bool>,
+    params: ParamBuffer,
+    scratch: Vec<u8>,
+}
+
+impl<'a> Normalizer<'a> {
+    pub(crate) fn new(options: &'a NormalizeConfig) -> Self {
+        Self {
+            tags: &options.tags,
+            placeholder: options.placeholder_override(),
+            params: ParamBuffer::new(),
+            scratch: Vec::with_capacity(4096),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.params.clear();
+    }
+
+    pub(crate) fn observe_filtered(&mut self, record: &LogRecord) {
+        cache_params(record, &record.sql, &mut self.params);
+    }
+
+    pub(crate) fn normalized_sql(&mut self, record: &LogRecord) -> Option<&str> {
+        if self.params.is_empty() && record.tag.is_some() {
+            return None;
+        }
+        compute_normalized(
+            record,
+            &record.sql,
+            &mut self.params,
+            self.tags,
+            self.placeholder,
+            &mut self.scratch,
+        )
+    }
+}
+
 /// Remember untagged binding records, including those hidden by an export filter.
-pub(crate) fn cache_params(record: &LogRecord, sql: &str, buffer: &mut ParamBuffer) {
+fn cache_params(record: &LogRecord, sql: &str, buffer: &mut ParamBuffer) {
     if record.tag.is_some() || !sql.starts_with("PARAMS(") {
         return;
     }
-    if let Some(params) = parse_params(sql).filter(|params| !params.is_empty()) {
+    if let Some(params) = parse_params(sql) {
         buffer
             .entry(record.sess_id.clone())
             .or_default()
             .insert(record.statement.clone(), Arc::new(params));
     } else if let Some(statements) = buffer.get_mut(&record.sess_id) {
-        // A failed rebind supersedes the previous values too. Never fill a
-        // later execution with stale values, even for filtered PARAMS rows.
+        // A failed rebind supersedes the old values for this statement only.
         statements.remove(&record.statement);
-        if statements.is_empty() {
-            buffer.remove(&record.sess_id);
-        }
     }
 }
 

@@ -1,42 +1,9 @@
-//! Merge CLI overrides before validating and running the statistics report.
+//! Stats 子命令入口，合并 CLI 与配置中的统计选项。
 
-use crate::config::{Config, StatsConfig};
+use crate::config::Config;
+use crate::domain::time_range::TimeRange;
 use crate::error::Result;
-use crate::stats::config::RankBy;
-
-pub(super) fn execute(
-    source: super::opts::SourceArgs,
-    top: Option<u32>,
-    rank_by: RankBy,
-    min_calls: u64,
-    quiet: bool,
-    verbose: bool,
-) -> Result<()> {
-    let super::runtime::Source {
-        mut cfg,
-        range,
-        config_path,
-    } = super::runtime::load_source(source)?;
-    cfg.stats = merge_stats_options(&cfg, top, range.from, range.to);
-    cfg.validate_for_stats()?;
-    let files = crate::stats::stats_files(&cfg, Some(&config_path))?;
-    super::runtime::init_config_logging(&mut cfg, verbose, quiet)?;
-    crate::stats::run_stats_with_detail(&files, &cfg.stats, verbose, rank_by, min_calls);
-    Ok(())
-}
-
-fn merge_stats_options(
-    cfg: &Config,
-    cli_top: Option<u32>,
-    cli_from: Option<String>,
-    cli_to: Option<String>,
-) -> StatsConfig {
-    StatsConfig {
-        top: cli_top.or(cfg.stats.top),
-        from: cli_from.or_else(|| cfg.stats.from.clone()),
-        to: cli_to.or_else(|| cfg.stats.to.clone()),
-    }
-}
+use crate::stats::config::{RankBy, ReportOptions};
 
 /// Handle the `stats` subcommand.
 ///
@@ -53,11 +20,30 @@ pub fn handle_stats(
     from: Option<String>,
     to: Option<String>,
 ) -> Result<()> {
-    let options = merge_stats_options(cfg, top, from, to);
-    options.validate()?;
-    let files = crate::stats::stats_files(cfg, None)?;
-    crate::stats::run_stats_with_detail(&files, &options, false, RankBy::Count, 1);
-    Ok(())
+    handle_stats_with_detail(cfg, top, TimeRange { from, to }, false, RankBy::Count, 1)
+}
+
+pub(super) fn handle_stats_with_detail(
+    cfg: &Config,
+    top: Option<u32>,
+    range: TimeRange,
+    verbose: bool,
+    rank_by: RankBy,
+    min_calls: u64,
+) -> Result<()> {
+    let stats = cfg.stats.with_overrides(top, range);
+    log::info!(
+        "stats: top={} from={:?} to={:?}",
+        stats.top_n(),
+        stats.from,
+        stats.to
+    );
+    let options = ReportOptions {
+        verbose,
+        rank_by,
+        min_calls,
+    };
+    crate::stats::run_stats_with_detail(cfg, stats, options)
 }
 
 #[cfg(test)]

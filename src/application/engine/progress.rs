@@ -16,10 +16,20 @@ pub(super) struct FileProgress<'a> {
     total: usize,
     bar: Option<&'a ProgressBar>,
     start: Instant,
+    // The writer updates a single set of counters for the entire export.
+    initial_records: usize,
+    initial_errors: usize,
+    initial_parse_errors: usize,
 }
 
 impl<'a> FileProgress<'a> {
-    pub(super) fn start(console: &Console<'a>, path: &'a Path, index: usize, total: usize) -> Self {
+    pub(super) fn start(
+        console: &Console<'a>,
+        path: &'a Path,
+        index: usize,
+        total: usize,
+        stats: &ErrorStats,
+    ) -> Self {
         if console.verbose {
             eprintln!("Processing: {}", path.display());
         }
@@ -29,6 +39,9 @@ impl<'a> FileProgress<'a> {
             total,
             bar: console.pb,
             start: Instant::now(),
+            initial_records: stats.records_exported,
+            initial_errors: stats.total_errors,
+            initial_parse_errors: stats.parse_errors,
         };
         if let Some(bar) = file.bar {
             bar.set_message(format!("[{index}/{total}] {}", file.name()));
@@ -45,7 +58,8 @@ impl<'a> FileProgress<'a> {
 
     pub(super) fn update_speed(&self, exported: usize) {
         if let Some(bar) = self.bar {
-            let records = f64::from(u32::try_from(exported).unwrap_or(u32::MAX));
+            let records =
+                f64::from(u32::try_from(exported - self.initial_records).unwrap_or(u32::MAX));
             let rate = records / self.start.elapsed().as_secs_f64().max(1e-9);
             let speed = if rate >= 10_000.0 {
                 format!("{:.0}k rec/s", rate / 1000.0)
@@ -56,13 +70,14 @@ impl<'a> FileProgress<'a> {
         }
     }
 
-    pub(super) fn finish(&self, stats: &ErrorStats) {
+    pub(super) fn finish(self, stats: &ErrorStats) -> usize {
         let path = self.path.display();
-        let records = stats.records_exported;
-        let errors = stats.total_errors;
+        let records = stats.records_exported - self.initial_records;
+        let errors = stats.total_errors - self.initial_errors;
+        let parse_errors = stats.parse_errors - self.initial_parse_errors;
         let elapsed = self.start.elapsed().as_secs_f64();
-        if stats.parse_errors > 0 {
-            log::warn!("{path}: {} parse errors", stats.parse_errors);
+        if parse_errors > 0 {
+            log::warn!("{path}: {parse_errors} parse errors");
         }
         log::info!("File {path}: {records} records, {errors} errors, total {elapsed:.2}s");
         if let Some(bar) = self.bar {
@@ -77,6 +92,7 @@ impl<'a> FileProgress<'a> {
             ));
             bar.inc(1);
         }
+        records
     }
 }
 
@@ -87,7 +103,7 @@ pub(super) fn make_progress_bar(show_progress: bool, total_files: usize) -> Opti
         let bar = ProgressBar::new(total_files as u64);
         bar.set_style(
             ProgressStyle::with_template("{spinner:.cyan} [{pos}/{len}] {wide_msg} | eta {eta}")
-                .unwrap_or_else(|_| ProgressStyle::default_bar())
+                .unwrap_or(ProgressStyle::default_bar())
                 .tick_chars("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ "),
         );
         bar.enable_steady_tick(std::time::Duration::from_millis(80));

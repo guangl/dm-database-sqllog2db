@@ -1,13 +1,13 @@
 use super::strip_ip_prefix;
 use crate::model::LogRecord;
-use crate::pipeline::{OutputConfig, OutputField};
+use crate::pipeline::{FieldKind, OutputConfig, OutputField};
 
 /// The configured order, with unavailable normalized SQL removed before writing begins.
 #[derive(Debug)]
 pub(super) struct Projection {
     pub fields: Vec<OutputField>,
-    pub default_order: bool,
-    pub normalize: bool,
+    default_order: bool,
+    pub includes_normalized_sql: bool,
 }
 
 impl Projection {
@@ -18,19 +18,40 @@ impl Projection {
 
     pub fn new(mut fields: Vec<OutputField>, normalize: bool) -> Self {
         let default_order = fields == OutputField::ALL;
-        fields.retain(|field| field.available(normalize, true));
+        if !normalize {
+            fields.retain(|field| *field != OutputField::NormalizedSql);
+        }
         Self {
+            includes_normalized_sql: fields.contains(&OutputField::NormalizedSql),
             fields,
             default_order,
-            normalize,
         }
     }
 
-    pub fn csv_fields(&self, include_metrics: bool) -> impl Iterator<Item = OutputField> {
-        self.fields
-            .iter()
-            .copied()
-            .filter(move |field| field.available(self.normalize, include_metrics))
+    /// Header and data rows share the same order and column switches.
+    #[inline]
+    pub fn visit_csv(&self, include_metrics: bool, mut write: impl FnMut(bool, OutputField)) {
+        let mut first = true;
+        let visit = |field: OutputField| {
+            if (!include_metrics && field.kind() == FieldKind::Metric)
+                || (!self.includes_normalized_sql && field == OutputField::NormalizedSql)
+            {
+                return;
+            }
+            write(first, field);
+            first = false;
+        };
+        if self.default_order {
+            OutputField::visit_default(visit);
+        } else {
+            self.fields.iter().copied().for_each(visit);
+        }
+    }
+}
+
+impl Default for Projection {
+    fn default() -> Self {
+        Self::from_config(None, true)
     }
 }
 
@@ -68,7 +89,7 @@ impl<'a> RecordValues<'a> {
             OutputField::SessionId => FieldValue::Text(Some(&record.sess_id)),
             OutputField::ThreadId => FieldValue::Text(Some(&record.thrd_id)),
             OutputField::Username => FieldValue::Text(Some(&record.username)),
-            OutputField::TransactionId => FieldValue::Text(Some(&record.trxid)),
+            OutputField::TransactionId => FieldValue::Text(Some(record.transaction_id())),
             OutputField::Statement => FieldValue::Text(Some(&record.statement)),
             OutputField::AppName => FieldValue::Text(Some(&record.appname)),
             OutputField::ClientIp => FieldValue::Text(Some(strip_ip_prefix(&record.client_ip))),

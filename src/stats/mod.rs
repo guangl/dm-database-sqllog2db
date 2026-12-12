@@ -4,6 +4,7 @@ pub mod aggregate;
 pub mod config;
 pub mod normalize;
 mod percentile;
+mod report;
 mod runner;
 
 #[cfg(all(test, feature = "sqllog"))]
@@ -11,7 +12,7 @@ mod runner;
 mod tests;
 
 pub use runner::run_stats;
-pub(crate) use runner::{run_stats_with_detail, stats_files};
+pub(crate) use runner::run_stats_with_detail;
 
 // Public re-exports for lib API consumers; may be unused in the bin target.
 pub use config::StatsConfig;

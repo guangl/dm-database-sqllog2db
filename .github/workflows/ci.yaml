@@ -106,15 +106,15 @@ jobs:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: cargo-llvm-cov
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check coverage (≥ 70 % lines)
-        run: cargo llvm-cov --locked --fail-under-lines 70
+      - name: Require 100% line and function coverage
+        run: cargo llvm-cov --locked --all-features --fail-under-lines 100 --fail-under-functions 100
 
   dependency-review:
     name: Dependency review

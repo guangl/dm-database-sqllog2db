@@ -15,3 +15,13 @@
 新增单元测试时，将实现放入对应的 `unit/` 子目录；新增独立集成测试时，放在本目录根部。测试专用辅助函数与夹具随测试维护，不放回 `src/`。
 
 单文件测试模块直接使用模块名命名，如 `unit/cli/mod.rs`；只有多个测试文件需要归组时才建立子目录，并用 `mod.rs` 保存该组的公共模块测试。
+
+## 覆盖率
+
+CI 在 Ubuntu 普通用户下启用全部特性。安装 `llvm-tools-preview` 和 `cargo-llvm-cov` 后运行以下命令。
+
+```sh
+cargo llvm-cov --locked --all-features --fail-under-lines 100 --fail-under-functions 100
+```
+
+LLVM 统计的未覆盖行数和函数数都必须为零。该检查仅针对当前平台编译的代码。区域覆盖率单独报告，行覆盖率达到 100% 仍可能遗漏同一行内的分支。

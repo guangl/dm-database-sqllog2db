@@ -1,25 +1,14 @@
-use crate::config::{LOG_LEVELS, LoggingConfig};
+use crate::config::LoggingConfig;
+use crate::config::logging::parse_log_level;
 use crate::error::{Error, FileError, Result};
 use crate::infrastructure::io_diagnostic;
 use log::{LevelFilter, Metadata, Record};
-use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
 use std::fs::OpenOptions;
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-// 使用 LazyLock 缓存日志级别映射表，避免每次查找时重新构建
-static LOG_LEVEL_MAP: LazyLock<HashMap<&'static str, LevelFilter>> = LazyLock::new(|| {
-    let mut map = HashMap::with_capacity(5);
-    map.insert("trace", LevelFilter::Trace);
-    map.insert("debug", LevelFilter::Debug);
-    map.insert("info", LevelFilter::Info);
-    map.insert("warn", LevelFilter::Warn);
-    map.insert("error", LevelFilter::Error);
-    map
-});
 
 /// Manual UTC timestamp formatter using `std::time::SystemTime`.
 ///
@@ -235,17 +224,6 @@ fn install_logger(
     Ok(())
 }
 
-/// 解析日志级别字符串
-fn parse_log_level(level_str: &str) -> Result<LevelFilter> {
-    let lower = level_str.to_lowercase();
-    LOG_LEVEL_MAP.get(lower.as_str()).copied().ok_or_else(|| {
-        Error::Config(crate::error::ConfigError::InvalidLogLevel {
-            level: level_str.to_string(),
-            valid_levels: LOG_LEVELS.iter().map(|s| (*s).to_string()).collect(),
-        })
-    })
-}
-
 #[cfg(test)]
 #[path = "../../tests/unit/infrastructure/logging.rs"]
-mod tests;
+pub(crate) mod tests;

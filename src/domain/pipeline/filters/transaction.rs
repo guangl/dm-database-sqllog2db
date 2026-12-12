@@ -1,143 +1,128 @@
-//! Compile transaction predicates once. A seekable source uses the resulting
-//! ID selection, while a stream evaluates the predicates on each record.
-use super::matcher::Predicate;
+//! Transaction conditions and the IDs selected across all input files.
 use super::serde_helpers::TrxidSet;
 use super::types::FiltersFeature;
 use crate::model::LogRecord;
 use std::collections::HashSet;
 
-#[derive(Debug)]
+enum Condition {
+    RuntimeAtLeast(f32),
+    RowCountAtLeast(u32),
+    ExecIds(HashSet<i64>),
+    ExplicitIds(TrxidSet),
+    SqlContains(String),
+}
+
+impl Condition {
+    fn matches(&self, record: &LogRecord) -> bool {
+        match self {
+            Self::RuntimeAtLeast(ms) => record.exectime >= *ms,
+            Self::RowCountAtLeast(count) => record.rowcount >= *count,
+            Self::ExecIds(ids) => !record.trxid.is_empty() && ids.contains(&record.exec_id),
+            Self::ExplicitIds(ids) => ids.contains(record.transaction_id()),
+            Self::SqlContains(pattern) => record.sql.contains(pattern),
+        }
+    }
+}
+
+fn conditions(
+    min_runtime_ms: Option<f32>,
+    min_row_count: Option<u32>,
+    exec_ids: Option<&HashSet<i64>>,
+    sql: Option<&[String]>,
+) -> Vec<Condition> {
+    // Zero is an active threshold, including on the exclude side.
+    let mut conditions = Vec::new();
+    conditions.extend(min_runtime_ms.map(Condition::RuntimeAtLeast));
+    conditions.extend(min_row_count.map(Condition::RowCountAtLeast));
+    if let Some(ids) = exec_ids.filter(|ids| !ids.is_empty()) {
+        conditions.push(Condition::ExecIds(ids.clone()));
+    }
+    conditions.extend(
+        sql.unwrap_or_default()
+            .iter()
+            .cloned()
+            .map(Condition::SqlContains),
+    );
+    conditions
+}
+
+#[derive(Default)]
 pub(crate) struct TransactionFilters {
-    include: Vec<Predicate>,
-    exclude: Vec<Predicate>,
+    include: Vec<Condition>,
+    exclude: Vec<Condition>,
 }
 
 impl TransactionFilters {
     pub(crate) fn new(feature: &FiltersFeature) -> Self {
-        let inc = &feature.include;
-        let exc = &feature.exclude;
+        let (include, exclude) = (&feature.include, &feature.exclude);
         Self {
-            include: predicates(
-                inc.exec_ids.as_ref(),
-                inc.min_runtime_ms,
-                inc.min_row_count,
-                inc.sql.as_deref(),
+            include: conditions(
+                include.min_runtime_ms,
+                include.min_row_count,
+                include.exec_ids.as_ref(),
+                include.sql.as_deref(),
             ),
-            exclude: predicates(
-                exc.exec_ids.as_ref(),
-                exc.min_runtime_ms,
-                exc.min_row_count,
-                exc.sql.as_deref(),
+            exclude: conditions(
+                exclude.min_runtime_ms,
+                exclude.min_row_count,
+                exclude.exec_ids.as_ref(),
+                exclude.sql.as_deref(),
             ),
         }
     }
 
-    fn includes(&self, record: &LogRecord) -> bool {
-        self.include.iter().any(|p| p.matches(record))
+    // Explicit IDs match the displayed value. Prescan stores the scoped key.
+    pub(super) fn include_explicit(&mut self, ids: TrxidSet) {
+        self.include.push(Condition::ExplicitIds(ids));
     }
 
-    fn excludes(&self, record: &LogRecord) -> bool {
-        self.exclude.iter().any(|p| p.matches(record))
-    }
-}
-
-fn predicates(
-    ids: Option<&HashSet<i64>>,
-    runtime: Option<f32>,
-    rows: Option<u32>,
-    sql: Option<&[String]>,
-) -> Vec<Predicate> {
-    let mut predicates = Vec::new();
-    if let Some(ms) = runtime {
-        predicates.push(Predicate::RuntimeAtLeast(ms));
-    }
-    if let Some(count) = rows {
-        predicates.push(Predicate::RowCountAtLeast(count));
-    }
-    if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
-        predicates.push(Predicate::ExecIds(ids.clone()));
-    }
-    predicates.extend(
-        sql.unwrap_or_default()
-            .iter()
-            .cloned()
-            .map(Predicate::SqlContains),
-    );
-    predicates
-}
-
-/// Exclusions have priority even when their matching record is in a later file.
-/// Exclude-only scans do not allocate an entry for every unrelated transaction.
-#[derive(Debug)]
-pub(crate) struct TransactionMatches {
-    filters: TransactionFilters,
-    included: Option<TrxidSet>,
-    excluded: TrxidSet,
-}
-
-impl TransactionMatches {
-    pub(crate) fn new(feature: &FiltersFeature) -> Self {
-        let filters = TransactionFilters::new(feature);
-        let mut included = feature.include.trxids.clone();
-        if !filters.include.is_empty() {
-            included.get_or_insert_default();
-        }
-        Self {
-            filters,
-            included,
-            excluded: TrxidSet::new(),
-        }
-    }
-
-    pub(crate) fn observe(&mut self, record: LogRecord) {
-        if self.filters.excludes(&record) {
-            self.excluded.insert(record.trxid);
-        } else if let Some(ids) = self.included.as_mut()
-            && self.filters.includes(&record)
-        {
-            ids.insert(record.trxid);
-        }
-    }
-
-    pub(crate) fn finish(self) -> TransactionSelection {
-        if let Some(mut ids) = self.included {
-            if !self.excluded.is_empty() {
-                ids.retain(|id| !self.excluded.contains(id));
-            }
-            TransactionSelection::Only(ids)
-        } else {
-            TransactionSelection::Except(self.excluded)
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum TransactionSelection {
-    Only(TrxidSet),
-    Except(TrxidSet),
-    PerRecord(TransactionFilters, Option<TrxidSet>),
-}
-
-impl TransactionSelection {
-    pub(super) fn from_feature(feature: &FiltersFeature) -> Self {
-        let ids = feature.include.trxids.clone();
-        if feature.has_transaction_filters() {
-            Self::PerRecord(TransactionFilters::new(feature), ids)
-        } else {
-            ids.map_or_else(|| Self::Except(TrxidSet::new()), Self::Only)
-        }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
     }
 
     pub(super) fn accepts(&self, record: &LogRecord) -> bool {
-        match self {
-            Self::Only(ids) => ids.contains(&record.trxid),
-            Self::Except(ids) => !ids.contains(&record.trxid),
-            Self::PerRecord(filters, ids) => {
-                !filters.excludes(record)
-                    && ((filters.include.is_empty() && ids.is_none())
-                        || ids.as_ref().is_some_and(|ids| ids.contains(&record.trxid))
-                        || filters.includes(record))
-            }
+        self.includes(record) && !self.excludes(record)
+    }
+
+    pub(super) fn exclude_only(&self) -> bool {
+        self.include.is_empty() && !self.exclude.is_empty()
+    }
+
+    fn includes(&self, record: &LogRecord) -> bool {
+        self.include.is_empty() || self.include.iter().any(|rule| rule.matches(record))
+    }
+
+    fn excludes(&self, record: &LogRecord) -> bool {
+        self.exclude.iter().any(|rule| rule.matches(record))
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct TransactionMatches {
+    included: TrxidSet,
+    pub(super) excluded: TrxidSet,
+}
+
+impl TransactionMatches {
+    pub(crate) fn observe(&mut self, filters: &TransactionFilters, record: LogRecord) {
+        if record.trxid.is_empty() {
+            return;
         }
+        // A veto wins even when an earlier or later file selects the same ID.
+        if filters.excludes(&record) {
+            self.excluded.insert(record.trxid);
+        } else if !filters.include.is_empty() && filters.includes(&record) {
+            self.included.insert(record.trxid);
+        }
+    }
+
+    pub(crate) fn finish(mut self, explicit: Option<TrxidSet>) -> TrxidSet {
+        if let Some(ids) = explicit {
+            self.included.extend(ids);
+        }
+        if !self.excluded.is_empty() {
+            self.included.retain(|id| !self.excluded.contains(id));
+        }
+        self.included
     }
 }

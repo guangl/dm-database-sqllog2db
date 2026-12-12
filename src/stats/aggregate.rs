@@ -3,7 +3,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
-use super::config::RankBy;
+use super::config::{RankBy, StatsConfig};
 use super::percentile::P95;
 use crate::domain::time_range::TimeRange;
 use crate::model::{LogRecord, rounded_duration};
@@ -16,11 +16,6 @@ pub struct SlowSqlRow<T = i64> {
     pub timestamp: String,
 }
 
-pub(super) struct RankedSlowSql {
-    pub row: SlowSqlRow<f64>,
-    pub source: Option<(usize, String)>,
-}
-
 /// 高频 SQL 输出行（终端展示）
 #[derive(Debug, Clone)]
 pub struct FrequentSqlRow<T = i64> {
@@ -30,32 +25,29 @@ pub struct FrequentSqlRow<T = i64> {
     pub max_elapsed_ms: T,
 }
 
-/// 慢 SQL 堆条目（毫秒，保留小数）
 #[derive(Debug)]
-struct SlowSqlEntry {
-    sql_text: String,
-    elapsed_ms: f64,
-    timestamp: String,
-    source: Option<(usize, String)>,
+pub(super) struct RankedSlowSql {
+    pub row: SlowSqlRow<f64>,
+    pub source: Option<(usize, String)>,
 }
 
-impl PartialEq for SlowSqlEntry {
+impl PartialEq for RankedSlowSql {
     fn eq(&self, other: &Self) -> bool {
-        self.elapsed_ms.total_cmp(&other.elapsed_ms) == Ordering::Equal
+        self.cmp(other) == Ordering::Equal
     }
 }
 
-impl Eq for SlowSqlEntry {}
+impl Eq for RankedSlowSql {}
 
-impl PartialOrd for SlowSqlEntry {
+impl PartialOrd for RankedSlowSql {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for SlowSqlEntry {
+impl Ord for RankedSlowSql {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.elapsed_ms.total_cmp(&other.elapsed_ms)
+        self.row.elapsed_ms.total_cmp(&other.row.elapsed_ms)
     }
 }
 
@@ -110,7 +102,15 @@ impl PatternRow {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) struct RecordCounts {
+    pub parsed: u64,
+    pub ora: u64,
+    pub missing_timing: u64,
+}
+
 pub(super) struct StatsResults {
+    pub counts: RecordCounts,
     pub slow: Vec<RankedSlowSql>,
     pub patterns: Vec<PatternRow>,
     pub total_elapsed_us: f64,
@@ -157,10 +157,8 @@ impl StatsResults {
 /// 统计聚合器：单次扫描同时聚合慢 SQL（最小堆）与高频 SQL（`HashMap`）。
 #[derive(Debug)]
 pub struct StatsAccumulator {
-    pub(super) parsed: u64,
-    pub(super) ora: u64,
-    pub(super) missing_timing: u64,
-    slow_heap: BinaryHeap<Reverse<SlowSqlEntry>>,
+    counts: RecordCounts,
+    slow_heap: BinaryHeap<Reverse<RankedSlowSql>>,
     patterns: HashMap<String, (PatternStats, P95)>,
     track_slow: bool,
     track_p95: bool,
@@ -178,9 +176,7 @@ impl StatsAccumulator {
     pub fn new(top_n: u32, from: Option<String>, to: Option<String>) -> Self {
         assert!(top_n >= 1, "top_n must be >= 1");
         Self {
-            parsed: 0,
-            ora: 0,
-            missing_timing: 0,
+            counts: RecordCounts::default(),
             slow_heap: BinaryHeap::new(),
             patterns: HashMap::new(),
             track_slow: true,
@@ -190,16 +186,11 @@ impl StatsAccumulator {
         }
     }
 
-    pub(super) fn for_report(
-        top_n: u32,
-        from: Option<String>,
-        to: Option<String>,
-        track_slow: bool,
-    ) -> Self {
+    pub(super) fn for_report(stats: StatsConfig, track_slow: bool) -> Self {
         Self {
             track_slow,
             track_p95: true,
-            ..Self::new(top_n, from, to)
+            ..Self::new(stats.top_n(), stats.from, stats.to)
         }
     }
 
@@ -214,21 +205,28 @@ impl StatsAccumulator {
         &mut self,
         record: &LogRecord,
         file_index: Option<usize>,
-        elapsed_us: Option<f64>,
+        pattern_elapsed_us: Option<f64>,
     ) {
-        self.parsed += 1;
+        self.counts.parsed += 1;
         if record.tag.as_deref() != Some("ORA") {
             return;
         }
-        self.ora += 1;
+        self.counts.ora += 1;
         if !self.range.contains(&record.ts) {
             return;
         }
+        let pattern_elapsed_us = pattern_elapsed_us.filter(|us| us.is_finite() && *us >= 0.0);
+        if self.track_slow
+            && let Some(us) = pattern_elapsed_us
+        {
+            self.push_slow(record, file_index, us / 1000.0);
+        }
+
         let sql = crate::stats::normalize::normalize_sql(&record.sql);
         let (stats, percentile) = self.patterns.entry(sql).or_default();
         stats.call_count += 1;
-        let Some(elapsed_us) = elapsed_us else {
-            self.missing_timing += 1;
+        let Some(elapsed_us) = pattern_elapsed_us else {
+            self.counts.missing_timing += 1;
             return;
         };
         stats.timed_count += 1;
@@ -237,27 +235,24 @@ impl StatsAccumulator {
         if self.track_p95 {
             percentile.observe(elapsed_us);
         }
-        if self.track_slow {
-            self.push_slow(record, file_index, elapsed_us / 1000.0);
-        }
     }
 
     /// 推入慢 SQL 条目到最小堆，维护堆大小 ≤ `top_n`。
     fn push_slow(&mut self, record: &LogRecord, file_index: Option<usize>, elapsed_ms: f64) {
         if self.slow_heap.len() == self.top_n {
-            if self
-                .slow_heap
-                .peek()
-                .is_some_and(|min| elapsed_ms.total_cmp(&min.0.elapsed_ms) != Ordering::Greater)
-            {
+            if self.slow_heap.peek().is_some_and(|Reverse(min)| {
+                elapsed_ms.total_cmp(&min.row.elapsed_ms) != Ordering::Greater
+            }) {
                 return;
             }
             self.slow_heap.pop();
         }
-        self.slow_heap.push(Reverse(SlowSqlEntry {
-            sql_text: record.sql.clone(),
-            elapsed_ms,
-            timestamp: record.ts.clone(),
+        self.slow_heap.push(Reverse(RankedSlowSql {
+            row: SlowSqlRow {
+                sql_text: record.sql.clone(),
+                elapsed_ms,
+                timestamp: record.ts.clone(),
+            },
             source: file_index.map(|idx| (idx, record.sess_id.clone())),
         }));
     }
@@ -305,27 +300,18 @@ impl StatsAccumulator {
             .collect();
         let total_elapsed_us = patterns.iter().map(|row| row.stats.total_elapsed_us).sum();
         StatsResults {
-            slow: build_slow_rows(self.slow_heap),
+            counts: self.counts,
+            slow: self
+                .slow_heap
+                .into_sorted_vec()
+                .into_iter()
+                .map(|Reverse(row)| row)
+                .collect(),
             patterns,
             total_elapsed_us,
             top_n: self.top_n,
         }
     }
-}
-
-/// 从堆中提取并排序慢 SQL 行（降序）。
-fn build_slow_rows(heap: BinaryHeap<Reverse<SlowSqlEntry>>) -> Vec<RankedSlowSql> {
-    heap.into_sorted_vec()
-        .into_iter()
-        .map(|Reverse(entry)| RankedSlowSql {
-            source: entry.source,
-            row: SlowSqlRow {
-                sql_text: entry.sql_text,
-                elapsed_ms: entry.elapsed_ms,
-                timestamp: entry.timestamp,
-            },
-        })
-        .collect()
 }
 
 #[cfg(test)]

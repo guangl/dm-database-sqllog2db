@@ -3,20 +3,17 @@ use serde::{Deserialize, Deserializer};
 /// `trxid` 过滤集合类型。
 pub(crate) type TrxidSet = std::collections::HashSet<String>;
 
-pub(super) fn vec_to_hashset<'de, D>(deserializer: D) -> Result<Option<TrxidSet>, D::Error>
+/// Empty lists in TOML disable filtering. An empty set from a completed
+/// transaction scan, on the other hand, means that no records matched.
+pub(super) fn nonempty_set<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<std::collections::HashSet<T>>, D::Error>
 where
     D: Deserializer<'de>,
+    T: Deserialize<'de> + Eq + std::hash::Hash,
 {
-    let v: Option<Vec<String>> = Option::deserialize(deserializer)?;
-    // Empty list normalizes to None so `trxids = []` in config means "no filter".
-    // An empty prescan selection, by contrast, must reject every record.
-    Ok(v.and_then(|items| {
-        if items.is_empty() {
-            None
-        } else {
-            Some(items.into_iter().collect())
-        }
-    }))
+    let set = Option::<std::collections::HashSet<T>>::deserialize(deserializer)?;
+    Ok(set.filter(|items| !items.is_empty()))
 }
 
 /// 反序列化毫秒阈值：拒绝负数与非有限值（NaN/inf），在配置加载阶段即报错。
@@ -33,20 +30,4 @@ where
         )));
     }
     Ok(v)
-}
-
-pub(super) fn vec_to_i64_hashset<'de, D>(
-    deserializer: D,
-) -> Result<Option<std::collections::HashSet<i64>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let v: Option<Vec<i64>> = Option::deserialize(deserializer)?;
-    Ok(v.and_then(|items| {
-        if items.is_empty() {
-            None
-        } else {
-            Some(items.into_iter().collect())
-        }
-    }))
 }

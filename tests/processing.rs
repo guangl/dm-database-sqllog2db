@@ -109,6 +109,16 @@ fn diagnostics_never_write_to_explicit_inputs_or_result_files() {
     let input = path.join("input.log");
     fs::write(&input, ROW).unwrap();
     fs::hard_link(&input, path.join("alias.log")).unwrap();
+    config(path, "");
+    let before = fs::read(path.join("config.toml")).unwrap();
+    fs::hard_link(path.join("config.toml"), path.join("settings.csv")).unwrap();
+    cli(path, "run")
+        .args(["-o", "settings.csv"])
+        .assert()
+        .code(2)
+        .stderr(contains("exporter.file"));
+    assert_eq!(fs::read(path.join("config.toml")).unwrap(), before);
+    fs::remove_file(path.join("settings.csv")).unwrap();
     for (options, command) in [
         ("[logging]\nfile = 'alias.log'", "stats"),
         ("[logging]\nfile = 'config.toml'", "stats"),
@@ -216,4 +226,25 @@ fn case_only_collision_between_new_writers_is_rejected_before_creation() {
         .stderr(contains("logging.file"));
     assert!(!path.join("out.csv").exists());
     assert!(!path.join("OUT.CSV").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn unresolved_output_paths_fail_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("input.log"), ROW).unwrap();
+    std::os::unix::fs::symlink("missing", path.join("link.csv")).unwrap();
+    cli(path, "run")
+        .args(["input.log", "-o", "new/../link.csv"])
+        .assert()
+        .code(2);
+    assert!(!path.join("missing").exists());
+    let mut cfg = dm_database_sqllog2db::config::Config::default();
+    cfg.exporter.csv = Some(dm_database_sqllog2db::config::CsvExporterConfig {
+        file: path.join("input.log/sub/out.csv").display().to_string(),
+        ..Default::default()
+    });
+    assert!(dm_database_sqllog2db::preflight::check(&cfg).print_and_check());
+    assert_eq!(fs::read_to_string(path.join("input.log")).unwrap(), ROW);
 }

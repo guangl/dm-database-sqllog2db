@@ -9,15 +9,15 @@ mod sequential;
 #[path = "../../../tests/unit/application/engine/mod.rs"]
 mod tests;
 
-use self::prepare::{check_interrupted, prescan, resolve_input_files};
+use self::prepare::ExportPlan;
 use self::progress::{Console, make_progress_bar};
 use self::report::{RunSummary, print_run_summary, write_error_log};
 use self::sequential::run_sequential;
 use crate::config::Config;
 use crate::domain::time_range::TimeRange;
 use crate::error::{ErrorStats, Result};
+pub(crate) use crate::input::check_logging_identity;
 use crate::input::configured_files;
-use crate::pipeline::filters::build_pipeline;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -36,56 +36,70 @@ pub fn run(
     verbose: bool,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
+    cfg.validate_filter_time_range()?;
+    cfg.validate_output_fields()?;
     let total_start = Instant::now();
-    check_interrupted(interrupted)?;
-    cfg.validate()?;
     run_with_files(
         cfg,
-        quiet,
-        verbose,
+        RunOptions {
+            quiet,
+            verbose,
+            range: TimeRange::default(),
+        },
         interrupted,
-        TimeRange::default(),
-        configured_files(cfg, crate::input::Purpose::Export, None)?,
+        configured_files(cfg)?,
         total_start,
     )
 }
 
+/// Runtime settings that do not come from the TOML configuration.
+pub(crate) struct RunOptions {
+    pub(crate) quiet: bool,
+    pub(crate) verbose: bool,
+    pub(crate) range: TimeRange,
+}
+
 pub(crate) fn run_with_files(
     cfg: &Config,
-    quiet: bool,
-    verbose: bool,
+    options: RunOptions,
     interrupted: &AtomicBool,
-    range: TimeRange,
     log_files: Vec<PathBuf>,
     total_start: Instant,
 ) -> Result<ErrorStats> {
-    check_interrupted(interrupted)?;
-    let (log_files, is_stdin_pipe) = resolve_input_files(cfg, log_files)?;
-    let selection = prescan(cfg, &log_files, is_stdin_pipe, quiet, interrupted)?;
-    let mut pipeline = build_pipeline(cfg, selection);
-    if range.from.is_some() || range.to.is_some() {
-        pipeline.add(Box::new(range));
-    }
-    let pb = make_progress_bar(!quiet, log_files.len());
+    let RunOptions {
+        quiet,
+        verbose,
+        range,
+    } = options;
+    let plan = ExportPlan::prepare(cfg, log_files, range, interrupted)?;
+    let pb = make_progress_bar(!quiet, plan.files.len());
     let console = Console {
         quiet,
         verbose,
         pb: pb.as_ref(),
     };
-    let output = run_sequential(cfg, &pipeline, &log_files, &console, interrupted)?;
+    let result = run_sequential(cfg, &plan.pipeline, plan.files, &console, interrupted);
     if let Some(pb) = &pb {
         pb.finish_and_clear();
     }
+    let output = result?;
+    // A dangling symlink or case-insensitive alias may resolve only after export.
+    if !output.stats.parse_error_records.is_empty()
+        && let Some(error) = &cfg.error
+    {
+        crate::input::check_destination(
+            "error.file",
+            error.file.as_ref(),
+            plan.output_file.as_ref(),
+        )?;
+    }
     let error_file = write_error_log(cfg, &output.stats);
-    check_interrupted(interrupted)?;
+    prepare::check_interrupted(interrupted)?;
     print_run_summary(
         quiet,
         verbose,
         &RunSummary {
-            output_file: cfg
-                .exporter
-                .output_file()
-                .ok_or(crate::error::ConfigError::NoExporters)?,
+            output_file: plan.output_file,
             error_file,
             elapsed: total_start.elapsed().as_secs_f64(),
             processed_files: &output.files,

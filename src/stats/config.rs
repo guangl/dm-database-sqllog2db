@@ -1,4 +1,6 @@
-//! Stats 子命令配置：时间段过滤字段与时间格式验证工具函数。
+//! 统计范围、排行方式与报告选项。
+
+use crate::domain::time_range::TimeRange;
 
 /// Ranking metric for normalized SQL patterns in the stats report.
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
@@ -24,16 +26,41 @@ pub struct StatsConfig {
 }
 
 impl StatsConfig {
-    pub(crate) fn validate(&self) -> crate::error::Result<()> {
-        if self.top == Some(0) {
-            return Err(crate::error::ConfigError::InvalidValue {
-                field: "stats.top".into(),
-                value: "0".into(),
-                reason: "top must be at least 1".into(),
-            }
-            .into());
+    /// Only copy bounds that were not supplied by the caller.
+    pub(crate) fn with_overrides(&self, top: Option<u32>, range: TimeRange) -> Self {
+        Self {
+            top: top.or(self.top),
+            from: range.from.or_else(|| self.from.clone()),
+            to: range.to.or_else(|| self.to.clone()),
         }
-        validate_stats_time_range(self)
+    }
+
+    pub(crate) fn top_n(&self) -> u32 {
+        self.top.unwrap_or(20)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReportOptions {
+    pub verbose: bool,
+    pub rank_by: RankBy,
+    pub min_calls: u64,
+}
+
+impl Default for ReportOptions {
+    fn default() -> Self {
+        Self {
+            verbose: false,
+            rank_by: RankBy::Count,
+            min_calls: 1,
+        }
+    }
+}
+
+impl ReportOptions {
+    /// The scan and the report must agree on whether to track individual executions.
+    pub(super) fn show_slow(self) -> bool {
+        self.verbose || matches!(self.rank_by, RankBy::TotalTime)
     }
 }
 
@@ -43,6 +70,14 @@ impl StatsConfig {
 ///
 /// from/to 不符合 `YYYY-MM-DD[ HH:MM:SS]` 格式，或 from 晚于 to 时返回错误。
 pub fn validate_stats_time_range(stats: &StatsConfig) -> crate::error::Result<()> {
+    if stats.top == Some(0) {
+        return Err(crate::error::ConfigError::InvalidValue {
+            field: "stats.top".into(),
+            value: "0".into(),
+            reason: "must be at least 1".into(),
+        }
+        .into());
+    }
     crate::domain::time_range::validate_bounds(
         stats.from.as_deref(),
         stats.to.as_deref(),

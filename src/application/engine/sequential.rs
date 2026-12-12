@@ -15,12 +15,12 @@ pub(super) struct RunOutput {
 pub(super) fn run_sequential(
     cfg: &Config,
     pipeline: &Pipeline,
-    log_files: &[PathBuf],
+    log_files: Vec<PathBuf>,
     console: &Console<'_>,
     interrupted: &AtomicBool,
 ) -> Result<RunOutput> {
-    let mut exporter = ExporterManager::from_config(cfg)?;
     super::prepare::check_interrupted(interrupted)?;
+    let mut exporter = ExporterManager::from_config(cfg)?;
     exporter.initialize()?;
     log::info!("Parsing and exporting SQL logs...");
     let result = run_file_loop(
@@ -34,6 +34,10 @@ pub(super) fn run_sequential(
     if !console.quiet {
         exporter.log_stats();
     }
+    finish_export(result, finalized)
+}
+
+pub(super) fn finish_export(result: Result<RunOutput>, finalized: Result<()>) -> Result<RunOutput> {
     match result {
         Ok(output) => finalized.map(|()| output),
         Err(error) => {
@@ -47,7 +51,7 @@ pub(super) fn run_sequential(
 
 fn run_file_loop(
     mut writer: RecordWriter<'_>,
-    log_files: &[PathBuf],
+    log_files: Vec<PathBuf>,
     console: &Console<'_>,
     interrupted: &AtomicBool,
 ) -> Result<RunOutput> {
@@ -55,18 +59,25 @@ fn run_file_loop(
         files: Vec::with_capacity(log_files.len()),
         stats: ErrorStats::default(),
     };
-    for (index, path) in log_files.iter().enumerate() {
+    let total = log_files.len();
+    for (index, path) in log_files.into_iter().enumerate() {
         if interrupted.load(Ordering::Acquire) {
             break;
         }
-        let file = FileProgress::start(console, path, index + 1, log_files.len());
-        let stats = writer.write_file(&file, interrupted);
-        file.finish(&stats);
-        if let Some(reason) = stats.fatal_error {
-            return Err(ExportError::Fatal { reason }.into());
-        }
-        output.files.push((path.clone(), stats.records_exported));
-        output.stats.merge(&stats);
+        let file = FileProgress::start(console, &path, index + 1, total, &output.stats);
+        writer.write_file(&file, interrupted, &mut output.stats);
+        let records = file.finish(&output.stats);
+        output.add_file(path, records)?;
     }
     Ok(output)
+}
+
+impl RunOutput {
+    pub(super) fn add_file(&mut self, path: PathBuf, records: usize) -> Result<()> {
+        if let Some(reason) = self.stats.fatal_error.take() {
+            return Err(ExportError::Fatal { reason }.into());
+        }
+        self.files.push((path, records));
+        Ok(())
+    }
 }
