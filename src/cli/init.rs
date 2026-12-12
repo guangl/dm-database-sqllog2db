@@ -1,8 +1,11 @@
-//! Configuration creation: file handling, interactive questions and rendering.
+//! Configuration file creation and interactive questions.
+use crate::config::template::DEFAULT_INPUT;
+use crate::config::{CsvExporterConfig, ParquetExporterConfig, template};
 use crate::error::{ConfigError, Error, FileError, Result};
 use crate::infrastructure::io_diagnostic;
 use log::{error, info, warn};
 use std::fs;
+use std::io::{BufRead, Write};
 use std::path::Path;
 
 /// 生成默认配置文件
@@ -11,28 +14,28 @@ use std::path::Path;
 ///
 /// 目标文件已存在且未指定 `--force`、父目录创建失败或文件写入失败时返回错误。
 pub fn handle_init(output_path: &str, force: bool) -> Result<()> {
-    let path = Path::new(output_path);
-    let content = build_parquet_template();
-    write_config_file(path, &content, force)?;
-    info!("Next steps:");
-    info!("  1. Edit configuration file: {output_path}");
-    info!("  2. Run export: sqllog2db run -c {output_path}");
-    Ok(())
+    let content = template::parquet(DEFAULT_INPUT, ParquetExporterConfig::DEFAULT_FILE);
+    write_config_file(Path::new(output_path), &content, force)
+}
+
+fn check_destination(path: &Path, force: bool) -> Result<bool> {
+    let exists = path.exists();
+    if exists && !force {
+        error!("Configuration file already exists: {}", path.display());
+        info!("Tip: use --force to overwrite");
+        return Err(FileError::AlreadyExists {
+            path: path.to_path_buf(),
+        }
+        .into());
+    }
+    Ok(exists)
 }
 
 fn write_config_file(path: &Path, content: &str, force: bool) -> Result<()> {
-    let output_path = path.to_string_lossy();
+    let output_path = path.display();
     info!("Preparing to generate configuration file: {output_path}");
-    let file_existed = path.exists();
-
-    if file_existed && !force {
-        error!("Configuration file already exists: {output_path}");
-        info!("Tip: use --force to overwrite");
-        return Err(Error::File(FileError::AlreadyExists {
-            path: path.to_path_buf(),
-        }));
-    }
-    if file_existed && force {
+    let file_existed = check_destination(path, force)?;
+    if file_existed {
         warn!("Will overwrite existing configuration file");
     }
     if let Some(parent) = path.parent().filter(|p| !p.exists()) {
@@ -55,6 +58,9 @@ fn write_config_file(path: &Path, content: &str, force: bool) -> Result<()> {
     } else {
         info!("Configuration file generated: {output_path}");
     }
+    info!("Next steps:");
+    info!("  1. Edit configuration file: {output_path}");
+    info!("  2. Run export: sqllog2db run -c {output_path}");
     Ok(())
 }
 
@@ -64,117 +70,12 @@ fn write_config_file(path: &Path, content: &str, force: bool) -> Result<()> {
 ///
 /// 目标文件已存在且未指定 `--force`、向导交互 IO 失败或配置文件写入失败时返回错误。
 pub fn handle_init_interactive(output_path: &str, force: bool) -> Result<()> {
-    // Early-exit check: do not run the wizard if the file already exists and --force is not set.
-    let path = std::path::Path::new(output_path);
-    if path.exists() && !force {
-        error!("Configuration file already exists: {output_path}");
-        info!("Tip: use --force to overwrite");
-        return Err(Error::File(FileError::AlreadyExists {
-            path: path.to_path_buf(),
-        }));
-    }
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut reader = stdin.lock();
-    let mut writer = stdout.lock();
-    let answers = run_wizard(&mut reader, &mut writer)?;
-    let content = apply_wizard_answers_to_template(&answers);
-    write_config_file(path, &content, force)?;
-    info!("Next steps:");
-    info!("  1. Edit configuration file: {output_path}");
-    info!("  2. Run export: sqllog2db run -c {output_path}");
-    Ok(())
+    let path = Path::new(output_path);
+    // Fail before prompting and check again after the user finishes the wizard.
+    check_destination(path, force)?;
+    let answers = run_wizard(&mut std::io::stdin().lock(), &mut std::io::stdout().lock())?;
+    write_config_file(path, &answers.render(), force)
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/cli/init.rs"]
-mod tests;
-
-use crate::config::template::CONFIG_TEMPLATE_CSV;
-
-const EXPORTER_MARKER: &str = "# ===================== 导出器配置 =====================";
-
-fn build_parquet_template() -> String {
-    let prefix = CONFIG_TEMPLATE_CSV
-        .split_once(EXPORTER_MARKER)
-        .map_or(CONFIG_TEMPLATE_CSV, |(prefix, _)| prefix);
-    format!(
-        "{prefix}{EXPORTER_MARKER}\n\
-# 同一时刻只能启用一个导出器。优先级：parquet > csv\n\n\
-# 方案 1：Parquet 导出（默认）\n\
-[exporter.parquet]\n\
-file = \"outputs/sqllog.parquet\"\n\
-overwrite = true\n\
-# zstd | snappy | uncompressed\n\
-compression = \"zstd\"\n\
-# 每个 row group 的最大记录数\n\
-row_group_rows = 65536\n\n\
-# 方案 2：CSV 导出\n\
-# [exporter.csv]\n\
-# CSV 输出文件路径\n\
-# file = \"outputs/sqllog.csv\"\n\
-# 写入前删除并重建文件（true/false）\n\
-# overwrite = true\n\
-# 追加到已有 CSV 文件而非覆盖（true/false）\n\
-# append = false\n\n\
-"
-    )
-}
-
-fn apply_parquet_substitutions(content: &str, answers: &WizardAnswers) -> String {
-    let file = answers
-        .parquet_file
-        .as_deref()
-        .unwrap_or("outputs/sqllog.parquet");
-    content.replace(
-        r#"file = "outputs/sqllog.parquet""#,
-        &format!(r#"file = "{}""#, toml_escape(file)),
-    )
-}
-
-/// Escape a user string for embedding inside a TOML basic string (double-quoted).
-/// In TOML basic strings, backslash and double-quote must be escaped.
-/// Forward-slash normalization also handles Windows paths.
-fn toml_escape(s: &str) -> String {
-    s.replace('\\', "/").replace('"', "\\\"")
-}
-
-fn apply_csv_substitutions(content: &str, answers: &WizardAnswers) -> String {
-    let csv_file = answers.csv_file.as_deref().unwrap_or("outputs/sqllog.csv");
-    let escaped = toml_escape(csv_file);
-    content.replace(
-        r#"file = "outputs/sqllog.csv""#,
-        &format!(r#"file = "{escaped}""#),
-    )
-}
-
-fn apply_wizard_answers_to_template(answers: &WizardAnswers) -> String {
-    let escaped_inputs = toml_escape(&answers.inputs);
-    let template = match answers.exporter {
-        ExporterChoice::Parquet => {
-            return apply_parquet_substitutions(
-                &build_parquet_template().replace(
-                    r#"inputs = ["sqllogs"]"#,
-                    &format!(r#"inputs = ["{escaped_inputs}"]"#),
-                ),
-                answers,
-            );
-        }
-        ExporterChoice::Csv => CONFIG_TEMPLATE_CSV,
-    };
-    let content = template.replace(
-        r#"inputs = ["sqllogs"]"#,
-        &format!(r#"inputs = ["{escaped_inputs}"]"#),
-    );
-    match answers.exporter {
-        ExporterChoice::Parquet => unreachable!("handled above"),
-        ExporterChoice::Csv => apply_csv_substitutions(&content, answers),
-    }
-}
-
-use std::io::{BufRead, Write};
-
-// ── Wizard types ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExporterChoice {
@@ -236,48 +137,6 @@ fn ask_exporter(
     }))
 }
 
-fn build_parquet_answers(
-    reader: &mut impl BufRead,
-    writer: &mut impl Write,
-    inputs: String,
-    buf: &mut String,
-) -> Result<WizardAnswers> {
-    let parquet_file = prompt_line(
-        reader,
-        writer,
-        "Parquet 输出文件路径 [default: outputs/sqllog.parquet]: ",
-        "outputs/sqllog.parquet",
-        buf,
-    )?;
-    Ok(WizardAnswers {
-        inputs,
-        exporter: ExporterChoice::Parquet,
-        parquet_file: Some(parquet_file),
-        csv_file: None,
-    })
-}
-
-fn build_csv_answers(
-    reader: &mut impl BufRead,
-    writer: &mut impl Write,
-    inputs: String,
-    buf: &mut String,
-) -> Result<WizardAnswers> {
-    let csv_file = prompt_line(
-        reader,
-        writer,
-        "CSV 输出文件路径 [default: outputs/sqllog.csv]: ",
-        "outputs/sqllog.csv",
-        buf,
-    )?;
-    Ok(WizardAnswers {
-        inputs,
-        exporter: ExporterChoice::Csv,
-        parquet_file: None,
-        csv_file: Some(csv_file),
-    })
-}
-
 /// 运行交互式向导，逐项读取用户输入并返回答案集合。
 ///
 /// # Errors
@@ -288,13 +147,53 @@ pub fn run_wizard(reader: &mut impl BufRead, writer: &mut impl Write) -> Result<
     let inputs = prompt_line(
         reader,
         writer,
-        "SQL log 输入目录（可以是目录、文件或 glob 模式）[default: sqllogs]: ",
-        "sqllogs",
+        &format!("SQL log 输入目录（可以是目录、文件或 glob 模式）[default: {DEFAULT_INPUT}]: "),
+        DEFAULT_INPUT,
         &mut buf,
     )?;
     let exporter = ask_exporter(reader, writer, &mut buf)?;
-    match exporter {
-        ExporterChoice::Parquet => build_parquet_answers(reader, writer, inputs, &mut buf),
-        ExporterChoice::Csv => build_csv_answers(reader, writer, inputs, &mut buf),
+    let (name, default) = match exporter {
+        ExporterChoice::Parquet => ("Parquet", ParquetExporterConfig::DEFAULT_FILE),
+        ExporterChoice::Csv => ("CSV", CsvExporterConfig::DEFAULT_FILE),
+    };
+    let file = prompt_line(
+        reader,
+        writer,
+        &format!("{name} 输出文件路径 [default: {default}]: "),
+        default,
+        &mut buf,
+    )?;
+    let (parquet_file, csv_file) = match exporter {
+        ExporterChoice::Parquet => (Some(file), None),
+        ExporterChoice::Csv => (None, Some(file)),
+    };
+    Ok(WizardAnswers {
+        inputs,
+        exporter,
+        parquet_file,
+        csv_file,
+    })
+}
+
+impl WizardAnswers {
+    fn render(&self) -> String {
+        match self.exporter {
+            ExporterChoice::Parquet => template::parquet(
+                &self.inputs,
+                self.parquet_file
+                    .as_deref()
+                    .unwrap_or(ParquetExporterConfig::DEFAULT_FILE),
+            ),
+            ExporterChoice::Csv => template::csv(
+                &self.inputs,
+                self.csv_file
+                    .as_deref()
+                    .unwrap_or(CsvExporterConfig::DEFAULT_FILE),
+            ),
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/cli/init.rs"]
+mod tests;

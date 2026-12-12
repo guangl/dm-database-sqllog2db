@@ -1,41 +1,62 @@
 //! CLI configuration, logging setup and error presentation.
 use crate::config::Config;
-use crate::error::ConfigError;
-use crate::error::{Error, Result};
+use crate::domain::time_range::TimeRange;
+use crate::error::{ConfigError, Error, Result};
+use log::LevelFilter;
 use std::path::Path;
 
-/// Initialize console diagnostics without creating a log file.
-/// Also used by run/stats when no logging section is configured.
-pub(super) fn console_level(quiet: bool, verbose: bool) -> log::LevelFilter {
-    if quiet {
-        log::LevelFilter::Error
-    } else if verbose {
-        log::LevelFilter::Debug
-    } else {
-        log::LevelFilter::Warn
+/// Clap rejects simultaneous --quiet and --verbose. Convert the flags once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Verbosity {
+    Normal,
+    Quiet,
+    Verbose,
+}
+
+impl Verbosity {
+    pub(super) fn from_cli(cli: &super::opts::Cli) -> Self {
+        if cli.quiet {
+            Self::Quiet
+        } else if cli.verbose {
+            Self::Verbose
+        } else {
+            Self::Normal
+        }
     }
-}
 
-pub(super) fn init_simple_logging(filter: log::LevelFilter) {
-    let _ = env_logger::Builder::from_default_env()
-        .target(env_logger::Target::Stderr)
-        .filter_level(filter)
-        .try_init();
-}
+    fn level(self, default: LevelFilter) -> LevelFilter {
+        match self {
+            Self::Normal => default,
+            Self::Quiet => LevelFilter::Error,
+            Self::Verbose => LevelFilter::Debug,
+        }
+    }
 
-/// Apply CLI verbosity flags to configuration.
-/// Sets the file logging level to match the CLI verbosity:
-/// - verbose=true → "debug" (more detail in log file)
-/// - quiet=true   → "error" (suppress most log output)
-/// - neither      → leave the config value unchanged
-pub(super) fn apply_verbosity_to_config(cfg: &mut Config, verbose: bool, quiet: bool) {
-    let Some(logging) = cfg.logging.as_mut() else {
-        return;
-    };
-    if verbose {
-        logging.level = "debug".to_string();
-    } else if quiet {
-        logging.level = "error".to_string();
+    pub(super) fn init_console(self, default: LevelFilter) {
+        let _ = env_logger::Builder::from_default_env()
+            .target(env_logger::Target::Stderr)
+            .filter_level(self.level(default))
+            .try_init();
+    }
+
+    pub(super) fn apply(self, cfg: &mut Config) {
+        if let Some(logging) = &mut cfg.logging {
+            match self {
+                Self::Normal => {}
+                Self::Quiet => "error".clone_into(&mut logging.level),
+                Self::Verbose => "debug".clone_into(&mut logging.level),
+            }
+        }
+    }
+
+    pub(super) fn init_logging(self, cfg: &mut Config) -> Result<()> {
+        self.apply(cfg);
+        if let Some(logging) = &cfg.logging {
+            crate::logging::init_cli_logging(logging, self.level(LevelFilter::Warn))
+        } else {
+            self.init_console(LevelFilter::Warn);
+            Ok(())
+        }
     }
 }
 
@@ -46,16 +67,14 @@ pub(super) fn apply_cli_inputs_to_config(cfg: &mut Config, inputs: Vec<String>) 
     }
 }
 
-pub(super) fn load_source(
-    source: super::opts::SourceArgs,
-) -> Result<(Config, crate::domain::time_range::TimeRange)> {
+pub(super) fn load_source(source: super::opts::SourceArgs) -> Result<(Config, TimeRange)> {
     let mut cfg = load_config(source.config.as_deref())?;
     let mut inputs = source.input;
     inputs.extend(source.paths);
     apply_cli_inputs_to_config(&mut cfg, inputs);
     Ok((
         cfg,
-        crate::domain::time_range::TimeRange {
+        TimeRange {
             from: source.from,
             to: source.to,
         },
@@ -95,18 +114,6 @@ pub(super) fn apply_output(cfg: &mut Config, output: &str) -> Result<()> {
     };
     output.clone_into(file);
     Ok(())
-}
-
-/// Initialize logging once CLI verbosity has been applied.
-pub(super) fn init_config_logging(cfg: &mut Config, verbose: bool, quiet: bool) -> Result<()> {
-    apply_verbosity_to_config(cfg, verbose, quiet);
-    let console = console_level(quiet, verbose);
-    if let Some(logging_config) = &cfg.logging {
-        crate::logging::init_cli_logging(logging_config, console)
-    } else {
-        init_simple_logging(console);
-        Ok(())
-    }
 }
 
 /// Format a runtime error with its severity and recovery hint.

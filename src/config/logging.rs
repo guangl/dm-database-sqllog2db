@@ -25,8 +25,8 @@ impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             file: None,
-            level: "info".to_string(),
-            retention_days: 7,
+            level: default_level(),
+            retention_days: default_retention_days(),
         }
     }
 }
@@ -47,15 +47,7 @@ impl LoggingConfig {
                 reason: "Log file path cannot be empty".to_string(),
             }));
         }
-        if !LOG_LEVELS
-            .iter()
-            .any(|&l| l.eq_ignore_ascii_case(&self.level))
-        {
-            return Err(Error::Config(ConfigError::InvalidLogLevel {
-                level: self.level.clone(),
-                valid_levels: LOG_LEVELS.iter().map(|s| (*s).to_string()).collect(),
-            }));
-        }
+        parse_log_level(&self.level)?;
         if self.retention_days == 0 || self.retention_days > 365 {
             return Err(Error::Config(ConfigError::InvalidValue {
                 field: "logging.retention_days".to_string(),
@@ -65,4 +57,18 @@ impl LoggingConfig {
         }
         Ok(())
     }
+}
+
+/// Use the same five levels for config validation and logger initialization.
+/// Parsing `Level` excludes "off".
+pub(crate) fn parse_log_level(value: &str) -> Result<log::LevelFilter> {
+    value
+        .parse::<log::Level>()
+        .map(|level| level.to_level_filter())
+        .map_err(|_| {
+            Error::Config(ConfigError::InvalidLogLevel {
+                level: value.to_owned(),
+                valid_levels: LOG_LEVELS.iter().copied().map(str::to_owned).collect(),
+            })
+        })
 }

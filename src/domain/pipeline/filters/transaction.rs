@@ -1,73 +1,114 @@
-use super::matcher::Predicate;
+//! Transaction conditions and the IDs selected across all input files.
+use super::serde_helpers::TrxidSet;
 use super::types::FiltersFeature;
 use crate::model::LogRecord;
+use std::collections::HashSet;
 
+enum Condition {
+    RuntimeAtLeast(f32),
+    RowCountAtLeast(u32),
+    ExecIds(HashSet<i64>),
+    SqlContains(String),
+}
+
+impl Condition {
+    fn matches(&self, record: &LogRecord) -> bool {
+        match self {
+            Self::RuntimeAtLeast(ms) => record.exectime >= *ms,
+            Self::RowCountAtLeast(count) => record.rowcount >= *count,
+            Self::ExecIds(ids) => ids.contains(&record.exec_id),
+            Self::SqlContains(pattern) => record.sql.contains(pattern),
+        }
+    }
+}
+
+fn conditions(
+    min_runtime_ms: Option<f32>,
+    min_row_count: Option<u32>,
+    exec_ids: Option<&HashSet<i64>>,
+    sql: Option<&[String]>,
+) -> Vec<Condition> {
+    // Zero is an active threshold, including on the exclude side.
+    let mut conditions = Vec::new();
+    conditions.extend(min_runtime_ms.map(Condition::RuntimeAtLeast));
+    conditions.extend(min_row_count.map(Condition::RowCountAtLeast));
+    if let Some(ids) = exec_ids.filter(|ids| !ids.is_empty()) {
+        conditions.push(Condition::ExecIds(ids.clone()));
+    }
+    conditions.extend(
+        sql.unwrap_or_default()
+            .iter()
+            .cloned()
+            .map(Condition::SqlContains),
+    );
+    conditions
+}
+
+#[derive(Default)]
 pub(crate) struct TransactionFilters {
-    include: Vec<Predicate>,
-    exclude: Vec<Predicate>,
+    include: Vec<Condition>,
+    exclude: Vec<Condition>,
 }
 
 impl TransactionFilters {
     pub(crate) fn new(feature: &FiltersFeature) -> Self {
-        let mut include = build_indicator_filters(
-            feature.include.exec_ids.as_ref(),
-            feature.include.min_runtime_ms,
-            feature.include.min_row_count,
-        );
-        include.extend(build_sql_filters(feature.include.sql.as_deref()));
-        let mut exclude = build_indicator_filters(
-            feature.exclude.exec_ids.as_ref(),
-            feature.exclude.min_runtime_ms,
-            feature.exclude.min_row_count,
-        );
-        exclude.extend(build_sql_filters(feature.exclude.sql.as_deref()));
-        Self { include, exclude }
+        let (include, exclude) = (&feature.include, &feature.exclude);
+        Self {
+            include: conditions(
+                include.min_runtime_ms,
+                include.min_row_count,
+                include.exec_ids.as_ref(),
+                include.sql.as_deref(),
+            ),
+            exclude: conditions(
+                exclude.min_runtime_ms,
+                exclude.min_row_count,
+                exclude.exec_ids.as_ref(),
+                exclude.sql.as_deref(),
+            ),
+        }
     }
 
-    pub(crate) fn includes(&self, record: &LogRecord) -> bool {
-        self.include.is_empty() || self.include.iter().any(|f| f.matches(record))
+    pub(crate) fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
     }
 
-    pub(crate) fn excludes(&self, record: &LogRecord) -> bool {
-        self.exclude.iter().any(|f| f.matches(record))
+    pub(super) fn accepts(&self, record: &LogRecord) -> bool {
+        self.includes(record) && !self.excludes(record)
+    }
+
+    fn includes(&self, record: &LogRecord) -> bool {
+        self.include.is_empty() || self.include.iter().any(|rule| rule.matches(record))
+    }
+
+    fn excludes(&self, record: &LogRecord) -> bool {
+        self.exclude.iter().any(|rule| rule.matches(record))
     }
 }
 
-// ===== Pre-scan: 指标/SQL 过滤器构建 =====
-
-fn build_indicator_filters(
-    exec_ids: Option<&std::collections::HashSet<i64>>,
-    min_runtime_ms: Option<f32>,
-    min_row_count: Option<u32>,
-) -> Vec<Predicate> {
-    let mut filters = Vec::new();
-    if let Some(min_ms) = min_runtime_ms {
-        filters.push(Predicate::RuntimeAtLeast(min_ms));
-    }
-    if let Some(min_r) = min_row_count {
-        // Keep zero as an active predicate: it is a deliberate "match every
-        // record" transaction filter, including when used on the exclude side.
-        filters.push(Predicate::RowCountAtLeast(min_r));
-    }
-    if let Some(ids) = exec_ids.filter(|ids| !ids.is_empty()) {
-        filters.push(Predicate::ExecIds(ids.clone()));
-    }
-    filters
+#[derive(Default, Debug)]
+pub(crate) struct TransactionMatches {
+    included: TrxidSet,
+    excluded: TrxidSet,
 }
 
-fn build_sql_filters(patterns: Option<&[String]>) -> Vec<Predicate> {
-    patterns
-        .unwrap_or_default()
-        .iter()
-        .map(|p| Predicate::SqlContains(p.clone()))
-        .collect()
-}
+impl TransactionMatches {
+    pub(crate) fn observe(&mut self, filters: &TransactionFilters, record: LogRecord) {
+        // A veto wins even when an earlier or later file selects the same ID.
+        if filters.excludes(&record) {
+            self.excluded.insert(record.trxid);
+        } else if filters.includes(&record) {
+            self.included.insert(record.trxid);
+        }
+    }
 
-impl std::fmt::Debug for TransactionFilters {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TransactionFilters")
-            .field("include_count", &self.include.len())
-            .field("exclude_count", &self.exclude.len())
-            .finish()
+    pub(crate) fn finish(mut self, explicit: Option<TrxidSet>) -> TrxidSet {
+        if let Some(ids) = explicit {
+            self.included.extend(ids);
+        }
+        if !self.excluded.is_empty() {
+            self.included.retain(|id| !self.excluded.contains(id));
+        }
+        self.included
     }
 }

@@ -1,13 +1,20 @@
-//! init 子命令使用的默认配置模板（TOML 文本资产）。
-//!
-//! 由 `cli::init` 的向导按导出器类型选择并做占位符替换后写出。
+//! TOML templates shared by interactive and non-interactive initialization.
 
-pub(crate) const CONFIG_TEMPLATE_CSV: &str = r#"# sqllog2db 默认配置文件（请按需修改）
+pub(crate) const DEFAULT_INPUT: &str = "sqllogs";
+
+fn escape_path(path: &str) -> String {
+    path.replace('\\', "/").replace('"', "\\\"")
+}
+
+fn render(input: &str, exporter: &str) -> String {
+    let input = escape_path(input);
+    format!(
+        r#"# sqllog2db 默认配置文件（请按需修改）
 
 [sqllog]
 # SQL 日志路径列表：可为目录、单个文件或 glob 模式（例如 "./logs/2025-*.log"）
 # 支持配置多个条目。
-inputs = ["sqllogs"]
+inputs = ["{input}"]
 
 # [logging]
 # 应用日志文件路径
@@ -44,13 +51,50 @@ inputs = ["sqllogs"]
 # ===================== 导出器配置 =====================
 # 同一时刻只能启用一个导出器。优先级：parquet > csv
 
-# 方案 1：CSV 导出（默认）
+{exporter}"#
+    )
+}
+
+pub(crate) fn csv(input: &str, file: &str) -> String {
+    let file = escape_path(file);
+    let exporter = format!(
+        r#"# 方案 1：CSV 导出（默认）
 [exporter.csv]
 # CSV 输出文件路径
-file = "outputs/sqllog.csv"
+file = "{file}"
 # 写入前删除并重建文件（true/false）
 overwrite = true
 # 追加到已有 CSV 文件而非覆盖（true/false）
 append = false
 
-"#;
+"#
+    );
+    render(input, &exporter)
+}
+
+pub(crate) fn parquet(input: &str, file: &str) -> String {
+    let csv_file = super::CsvExporterConfig::DEFAULT_FILE;
+    let file = escape_path(file);
+    let exporter = format!(
+        r#"# 方案 1：Parquet 导出（默认）
+[exporter.parquet]
+file = "{file}"
+overwrite = true
+# zstd | snappy | uncompressed
+compression = "zstd"
+# 每个 row group 的最大记录数
+row_group_rows = 65536
+
+# 方案 2：CSV 导出
+# [exporter.csv]
+# CSV 输出文件路径
+# file = "{csv_file}"
+# 写入前删除并重建文件（true/false）
+# overwrite = true
+# 追加到已有 CSV 文件而非覆盖（true/false）
+# append = false
+
+"#
+    );
+    render(input, &exporter)
+}

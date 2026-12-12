@@ -375,9 +375,9 @@ fn test_min_row_count_zero_matches_all_records() {
     let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
         cfg.filter.as_ref().unwrap(),
     );
-    let matched = super::prepare::scan_for_trxids_by_transaction_filters(&[logfile], &filters);
+    let matched = super::prepare::scan_transactions(&[logfile], &filters).finish(None);
     assert_eq!(
-        matched.included.len(),
+        matched.len(),
         3,
         "min_row_count=0 应匹配所有记录（全匹配 Filter），实际匹配: {matched:?}",
     );
@@ -420,11 +420,10 @@ fn test_scan_for_trxids_by_transaction_filters_dedup_across_files() {
     let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
         cfg.filter.as_ref().unwrap(),
     );
-    let mut matched =
-        super::prepare::scan_for_trxids_by_transaction_filters(&[file1, file2], &filters)
-            .included
-            .into_iter()
-            .collect::<Vec<_>>();
+    let mut matched = super::prepare::scan_transactions(&[file1, file2], &filters)
+        .finish(None)
+        .into_iter()
+        .collect::<Vec<_>>();
     matched.sort();
     assert_eq!(
         matched,
@@ -436,7 +435,6 @@ fn test_scan_for_trxids_by_transaction_filters_dedup_across_files() {
 /// 同一事务的 SQL 分布在不同文件，排除条件必须优先于包含条件与显式 ID。
 #[test]
 fn test_two_group_transaction_filters_across_files() {
-    use crate::pipeline::filters::build_pipeline;
     let dir = tempfile::TempDir::new().unwrap();
     let files: Vec<_> = ["a.log", "b.log"].map(|name| dir.path().join(name)).into();
     let line = |id, sql: &str, ms| {
@@ -485,8 +483,12 @@ fn test_two_group_transaction_filters_across_files() {
     ];
     for (source, expected) in cases {
         let cfg: Config = toml::from_str(source).unwrap();
-        let merged = super::prepare::merge_trxid_prescan(&cfg, &files, false, true);
-        let pipeline = build_pipeline(merged.as_ref().unwrap_or(&cfg));
+        let pipeline = super::prepare::prepare_pipeline(
+            cfg.filter.as_ref(),
+            Some(&files),
+            true,
+            crate::domain::time_range::TimeRange::default(),
+        );
         let mut actual = Vec::new();
         for path in &files {
             for record in crate::input::open_log_file(path).unwrap() {
@@ -526,7 +528,7 @@ fn csv_and_parquet_share_file_progress_and_single_output() {
         let output_stats = run_sequential(
             &cfg,
             &Pipeline::default(),
-            &files,
+            files,
             &console,
             &Arc::new(AtomicBool::new(false)),
         )
@@ -605,7 +607,7 @@ fn interruption_is_observed_while_every_record_is_filtered() {
         pb: None,
     };
     let result =
-        super::sequential::run_sequential(&cfg, &pipeline, &[file], &console, &interrupted)
+        super::sequential::run_sequential(&cfg, &pipeline, vec![file], &console, &interrupted)
             .unwrap();
     assert_eq!(result.stats.records_exported, 0);
     assert!(result.stats.filtered_out > 0 && result.stats.filtered_out < records as u64);
@@ -633,7 +635,7 @@ fn missing_file_is_reported_and_later_inputs_still_export() {
     let output = super::sequential::run_sequential(
         &cfg,
         &crate::pipeline::Pipeline::new(),
-        &[missing.clone(), good.clone()],
+        vec![missing.clone(), good.clone()],
         &console,
         &AtomicBool::new(false),
     )
@@ -671,4 +673,71 @@ fn non_utf8_filename_survives_prescan_and_export() {
     let stats = handle_run(&cfg, true, false, &Arc::new(AtomicBool::new(false))).unwrap();
     assert_eq!(stats.parse_errors, 0);
     assert_eq!(stats.records_exported, 1);
+}
+
+#[test]
+fn stdin_uses_per_record_transaction_conditions_with_the_cli_time_window() {
+    use crate::domain::time_range::TimeRange;
+    use crate::model::LogRecord;
+
+    let cfg: Config =
+        toml::from_str("[filter.include]\nsql = ['keep']\n[filter.exclude]\nsql = ['drop']")
+            .unwrap();
+    let range = TimeRange {
+        from: Some("2025-01-15".into()),
+        to: None,
+    };
+    let pipeline = super::prepare::prepare_pipeline(cfg.filter.as_ref(), None, true, range);
+    for (ts, sql, expected) in [
+        ("2025-01-14", "keep", false),
+        ("2025-01-15", "keep", true),
+        ("2025-01-15", "other", false),
+        ("2025-01-15", "keep drop", false),
+    ] {
+        let record = LogRecord {
+            ts: ts.into(),
+            trxid: "same".into(),
+            sql: sql.into(),
+            ..LogRecord::default()
+        };
+        assert_eq!(pipeline.run_with_meta(&record), expected, "{ts} {sql}");
+    }
+}
+
+#[test]
+fn multiple_files_keep_separate_progress_and_ordered_error_details() {
+    use crate::error::ErrorKind;
+    use crate::pipeline::Pipeline;
+
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["a.log", "b.log", "c.log"].map(|name| dir.path().join(name));
+    for (i, path) in files.iter().enumerate() {
+        let prefix = if i == 1 { "" } else { "broken record\n" };
+        std::fs::write(path, format!("{prefix}{}", SELECT_RECORD.repeat(i + 1))).unwrap();
+    }
+    let cfg = csv_config(dir.path(), "[error]\nfile = 'unused.log'");
+    let console = super::progress::Console {
+        quiet: true,
+        verbose: false,
+        pb: None,
+    };
+    let result = super::sequential::run_sequential(
+        &cfg,
+        &Pipeline::new(),
+        files.to_vec(),
+        &console,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        result.files,
+        files.into_iter().zip(1..=3).collect::<Vec<_>>()
+    );
+    let stats = result.stats;
+    assert_eq!(stats.records_exported, 6);
+    assert_eq!(stats.total_errors, 2);
+    assert_eq!(stats.count(ErrorKind::ParseFailed), 2);
+    assert_eq!(stats.parse_error_records.len(), 2);
+    assert!(stats.parse_error_records[0].raw_truncated.contains("a.log"));
+    assert!(stats.parse_error_records[1].raw_truncated.contains("c.log"));
 }

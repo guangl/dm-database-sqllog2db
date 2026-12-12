@@ -525,3 +525,39 @@ fn os_error_codes_select_actionable_diagnostics() {
         assert!(message.contains(&error.to_string()), "{message}");
     }
 }
+
+#[test]
+fn parse_failure_details_have_one_budget_and_keep_unicode_intact() {
+    use std::path::Path;
+
+    let mut stats = ErrorStats::default();
+    stats.record_parse_failure(Path::new("skip"), &"hidden", false);
+    assert!(stats.parse_error_records.is_empty());
+    stats.record_parse_failure(Path::new("first"), &"错".repeat(513), true);
+    assert_eq!(
+        stats.parse_error_records[0].raw_truncated,
+        format!("first: {}", "错".repeat(512))
+    );
+    for _ in 1..ErrorStats::MAX_PARSE_RECORDS {
+        stats.record_parse_failure(Path::new("second"), &"details", true);
+    }
+    stats.record_parse_failure(Path::new("last"), &"excess", true);
+    assert_eq!(
+        stats.parse_error_records.len(),
+        ErrorStats::MAX_PARSE_RECORDS
+    );
+    assert!(
+        stats
+            .parse_error_records
+            .last()
+            .unwrap()
+            .raw_truncated
+            .starts_with("second:")
+    );
+    assert_eq!(stats.parse_errors, ErrorStats::MAX_PARSE_RECORDS + 2);
+    assert_eq!(stats.total_errors, stats.parse_errors);
+    assert_eq!(
+        stats.count(ErrorKind::ParseFailed),
+        stats.parse_errors as u64
+    );
+}

@@ -11,8 +11,8 @@ mod tests;
 
 pub use filters::FiltersFeature;
 pub use normalizer::NormalizeConfig;
-pub(crate) use output::OutputField;
 pub use output::{FIELD_NAMES, FieldMask, OutputConfig};
+pub(crate) use output::{FieldKind, OutputField};
 
 use crate::model::LogRecord;
 

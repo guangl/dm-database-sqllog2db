@@ -37,13 +37,15 @@ Input paths → resolver → parser adapter → LogRecord
 
 ### Key Modules
 
-**Layering:** `cli/` is the thin command layer (arg parsing in `opts.rs`, per-command handlers). `cli/mod.rs` dispatches commands, `cli/runtime.rs` applies config overrides, initializes logging and formats errors. Both standalone and hosted invocations use the same binary and default to `./config.toml`. Command-level orchestration lives in top-level domain modules — mirror this split when adding a command (see `stats/` + `cli/stats.rs`).
+**Layering:** `cli/` is the thin command layer (arg parsing in `opts.rs`, per-command handlers). `cli/mod.rs` dispatches commands. `cli/export.rs` owns run preflight and signal handling. `cli/runtime.rs` applies config overrides, initializes logging and formats errors. Both standalone and hosted invocations use the same binary and default to `./config.toml`. Command-level orchestration lives in top-level domain modules — mirror this split when adding a command (see `stats/` + `cli/stats.rs`).
 
 - `infrastructure/input/resolver.rs` expands, sorts and deduplicates paths. The CLI passes its preflight file list to the export engine.
-- `application/engine/prepare.rs` collects transaction IDs for two-pass filtering. `sequential.rs` manages the writer lifecycle and file order, `record.rs` handles filtering, parameter binding and export, `progress.rs` tracks file progress, and `report.rs` presents the summary and error details.
+- `application/engine/prepare.rs` checks the destination and builds the export plan. `domain/pipeline/filters/transaction.rs` resolves transaction IDs and vetoes across files without rewriting the configuration. `sequential.rs` manages the writer lifecycle and file order, `record.rs` handles filtering, parameter binding and export, `progress.rs` tracks file progress, and `report.rs` presents the summary and error details.
 - `domain/pipeline/normalizer.rs` correlates bindings by session and statement. Its private modules parse bound values and substitute placeholders.
 - `domain/pipeline/output.rs` defines the available fields. `infrastructure/output/fields.rs` supplies projection order and record values to the CSV and Parquet encoders.
-- `config/mod.rs` defines the root configuration. The default TOML assets used by `init` live in `config/template.rs`.
+- `config/mod.rs` defines the root configuration. Both `init` modes render TOML through `config/template.rs`.
+- `stats/runner.rs` scans inputs, `stats/aggregate.rs` ranks patterns, and `stats/report.rs` formats the completed report.
+- `infrastructure/output/parquet/batch.rs` constructs Arrow arrays while `parquet.rs` owns the writer. The engine consults the resolved projection before creating a parameter cache.
 
 ### Performance Design
 
@@ -57,4 +59,4 @@ Parse errors are not fatal — they are written to the configured error log file
 
 ### Test organization
 
-All test implementations and test-only helpers live under root `tests/`: Rust unit tests in `tests/unit/` mirror source modules, Cargo integration tests are root-level `.rs` files, and Python tests live in `tests/python/`. Production modules reference unit tests with `#[cfg(test)]` plus `#[path]`; keep private APIs private.
+All test implementations and test-only helpers live under root `tests/`: Rust unit tests in `tests/unit/` mirror source modules, `tests/integration.rs` loads one Cargo target from behavior-specific modules under `tests/integration/`, and Python tests live in `tests/python/`. Production modules reference unit tests with `#[cfg(test)]` plus `#[path]`; keep private APIs private.

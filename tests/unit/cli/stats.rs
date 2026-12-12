@@ -1,5 +1,6 @@
-use super::{handle_stats, merge_stats_options};
+use super::handle_stats;
 use crate::config::{Config, CsvExporterConfig, ExporterConfig, SqllogConfig};
+use crate::error::{ConfigError, Error};
 
 fn make_test_config_with_log() -> (Config, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
@@ -73,30 +74,12 @@ fn test_handle_stats_config_top_used_when_cli_none() {
 }
 
 #[test]
-fn test_merge_stats_options_cli_top_priority() {
-    let cfg = Config::default();
-    let (top, from, to) = merge_stats_options(&cfg, Some(5), None, None);
-    assert_eq!(top, 5);
-    assert_eq!(from, None);
-    assert_eq!(to, None);
-}
-
-#[test]
-fn test_merge_stats_options_config_top_fallback() {
-    let mut cfg = Config::default();
-    cfg.stats.top = Some(10);
-    cfg.stats.from = Some("2024-01-01".to_string());
-    let (top, from, to) = merge_stats_options(&cfg, None, None, None);
-    assert_eq!(top, 10);
-    assert_eq!(from, Some("2024-01-01".to_string()));
-    assert_eq!(to, None);
-}
-
-#[test]
-fn test_merge_stats_options_default_fallback() {
-    let cfg = Config::default();
-    let (top, from, to) = merge_stats_options(&cfg, None, None, None);
-    assert_eq!(top, 20);
-    assert_eq!(from, None);
-    assert_eq!(to, None);
+fn rejects_reversed_range_after_merging_cli_and_config_bounds() {
+    let (mut cfg, _dir) = make_test_config_with_log();
+    cfg.stats.from = Some("2025-01-16".into());
+    let result = handle_stats(&cfg, None, None, Some("2025-01-15".into()));
+    assert!(matches!(
+        result,
+        Err(Error::Config(ConfigError::InvalidValue { field, .. })) if field == "stats.from"
+    ));
 }
