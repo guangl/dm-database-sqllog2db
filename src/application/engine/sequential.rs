@@ -33,6 +33,10 @@ pub(super) fn run_sequential(
     if !console.quiet {
         exporter.log_stats();
     }
+    finish_export(result, finalized)
+}
+
+pub(super) fn finish_export(result: Result<RunOutput>, finalized: Result<()>) -> Result<RunOutput> {
     match result {
         Ok(output) => finalized.map(|()| output),
         Err(error) => {
@@ -62,10 +66,17 @@ fn run_file_loop(
         let file = FileProgress::start(console, &path, index + 1, total, &output.stats);
         writer.write_file(&file, interrupted, &mut output.stats);
         let records = file.finish(&output.stats);
-        if let Some(reason) = output.stats.fatal_error {
-            return Err(ExportError::Fatal { reason }.into());
-        }
-        output.files.push((path, records));
+        output.add_file(path, records)?;
     }
     Ok(output)
+}
+
+impl RunOutput {
+    pub(super) fn add_file(&mut self, path: PathBuf, records: usize) -> Result<()> {
+        if let Some(reason) = self.stats.fatal_error.take() {
+            return Err(ExportError::Fatal { reason }.into());
+        }
+        self.files.push((path, records));
+        Ok(())
+    }
 }

@@ -16,6 +16,7 @@ use self::sequential::run_sequential;
 use crate::config::Config;
 use crate::domain::time_range::TimeRange;
 use crate::error::{Error, ErrorStats, Result};
+pub(crate) use crate::input::check_logging_identity;
 use crate::input::configured_files;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +36,8 @@ pub fn run(
     verbose: bool,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
+    cfg.validate_filter_time_range()?;
+    cfg.validate_output_fields()?;
     let total_start = Instant::now();
     run_with_files(
         cfg,
@@ -68,7 +71,7 @@ pub(crate) fn run_with_files(
         verbose,
         range,
     } = options;
-    let plan = ExportPlan::prepare(cfg, log_files, range, quiet)?;
+    let plan = ExportPlan::prepare(cfg, log_files, range, interrupted)?;
     let pb = make_progress_bar(!quiet, plan.files.len());
     let console = Console {
         quiet,
@@ -80,6 +83,16 @@ pub(crate) fn run_with_files(
         pb.finish_and_clear();
     }
     let output = result?;
+    // A dangling symlink or case-insensitive alias may resolve only after export.
+    if !output.stats.parse_error_records.is_empty()
+        && let Some(error) = &cfg.error
+    {
+        crate::input::check_destination(
+            "error.file",
+            error.file.as_ref(),
+            plan.output_file.as_ref(),
+        )?;
+    }
     let error_file = write_error_log(cfg, &output.stats);
     if interrupted.load(Ordering::Acquire) {
         return Err(Error::Interrupted);

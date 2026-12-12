@@ -344,6 +344,7 @@ fn test_run_summary() {
         &stats,
     );
 }
+
 #[test]
 fn test_min_row_count_zero_matches_all_records() {
     use crate::pipeline::FiltersFeature;
@@ -463,6 +464,11 @@ fn test_two_group_transaction_filters_across_files() {
             vec!["2", "2"],
         ),
         ("[filter.exclude]\nmin_runtime_ms = 50", vec!["3"]),
+        // With no include conditions, prescan selects every ID before vetoes.
+        (
+            "[filter.include]\ntrxids=['1']\n[filter.exclude]\nmin_runtime_ms=50",
+            vec!["3"],
+        ),
         ("[filter.include]\nsql = ['absent']", vec![]),
         (
             "[filter.include]\nsql = ['absent']\nexec_ids = [2]",
@@ -485,8 +491,7 @@ fn test_two_group_transaction_filters_across_files() {
         let cfg: Config = toml::from_str(source).unwrap();
         let pipeline = super::prepare::prepare_pipeline(
             cfg.filter.as_ref(),
-            Some(&files),
-            true,
+            &files,
             crate::domain::time_range::TimeRange::default(),
         );
         let mut actual = Vec::new();
@@ -676,7 +681,7 @@ fn non_utf8_filename_survives_prescan_and_export() {
 }
 
 #[test]
-fn stdin_uses_per_record_transaction_conditions_with_the_cli_time_window() {
+fn records_without_transaction_ids_use_individual_conditions_and_the_cli_time_window() {
     use crate::domain::time_range::TimeRange;
     use crate::model::LogRecord;
 
@@ -687,7 +692,7 @@ fn stdin_uses_per_record_transaction_conditions_with_the_cli_time_window() {
         from: Some("2025-01-15".into()),
         to: None,
     };
-    let pipeline = super::prepare::prepare_pipeline(cfg.filter.as_ref(), None, true, range);
+    let pipeline = super::prepare::prepare_pipeline(cfg.filter.as_ref(), &[], range);
     for (ts, sql, expected) in [
         ("2025-01-14", "keep", false),
         ("2025-01-15", "keep", true),
@@ -696,7 +701,7 @@ fn stdin_uses_per_record_transaction_conditions_with_the_cli_time_window() {
     ] {
         let record = LogRecord {
             ts: ts.into(),
-            trxid: "same".into(),
+            trxid: String::new(),
             sql: sql.into(),
             ..LogRecord::default()
         };
@@ -740,4 +745,381 @@ fn multiple_files_keep_separate_progress_and_ordered_error_details() {
     assert_eq!(stats.parse_error_records.len(), 2);
     assert!(stats.parse_error_records[0].raw_truncated.contains("a.log"));
     assert!(stats.parse_error_records[1].raw_truncated.contains("c.log"));
+}
+
+#[test]
+fn spooling_retries_transient_errors_but_propagates_failures_and_cancellation() {
+    use std::io::{self, Read};
+    struct Reader(bool);
+    impl Read for Reader {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    assert!(
+        matches!(super::prepare::spool_input(&mut Reader(true),&AtomicBool::new(false)),Err(crate::error::Error::Io(e)) if e.kind()==io::ErrorKind::BrokenPipe)
+    );
+    assert!(matches!(
+        super::prepare::spool_input(&mut Reader(false), &AtomicBool::new(true)),
+        Err(crate::error::Error::Interrupted)
+    ));
+}
+
+#[test]
+fn progress_and_error_summary_preserve_details_and_truncation() {
+    use super::progress::{Console, FileProgress};
+    use super::report::{RunSummary, print_run_summary, write_error_log};
+    use crate::error::{ErrorKind, ErrorStats, ParseErrorRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("errors.log");
+    let mut cfg = csv_config(dir.path(), "");
+    cfg.error = Some(crate::config::ErrorLogConfig {
+        file: path.display().to_string(),
+    });
+    let bar = indicatif::ProgressBar::hidden();
+    let console = Console {
+        quiet: false,
+        verbose: true,
+        pb: Some(&bar),
+    };
+    let file = FileProgress::start(&console, &path, 1, 1, &crate::error::ErrorStats::default());
+    file.update_speed(0);
+    assert!(bar.message().contains("0 rec/s"));
+    file.update_speed(usize::MAX);
+    assert!(bar.message().contains("k rec/s"));
+    let mut stats = ErrorStats {
+        total_errors: 10001,
+        parse_errors: 10001,
+        ..Default::default()
+    };
+    for kind in [ErrorKind::EncodingError, ErrorKind::FieldMissing] {
+        stats.by_type.insert(kind, 1);
+        stats.parse_error_records.push(ParseErrorRecord {
+            line_number: 42,
+            raw_truncated: "example".into(),
+            kind,
+        });
+    }
+    crate::logging::tests::ensure_test_logger();
+    let error_file = write_error_log(&cfg, &stats);
+    let report = std::fs::read_to_string(&path).unwrap();
+    for term in [
+        "line 42",
+        "encoding_error",
+        "field_missing",
+        "truncated",
+        "10001",
+    ] {
+        assert!(report.contains(term));
+    }
+    print_run_summary(
+        false,
+        true,
+        &RunSummary {
+            output_file: "out",
+            error_file,
+            elapsed: 0.5,
+            processed_files: &[(path.clone(), 1)],
+        },
+        &stats,
+    );
+    print_run_summary(
+        false,
+        false,
+        &RunSummary {
+            output_file: "out",
+            error_file: None,
+            elapsed: 1.0,
+            processed_files: &[],
+        },
+        &ErrorStats::default(),
+    );
+    stats.by_type.clear();
+    stats.parse_errors = stats.parse_error_records.len();
+    assert!(write_error_log(&cfg, &stats).is_some());
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("truncated")
+    );
+    print_run_summary(
+        false,
+        true,
+        &RunSummary {
+            output_file: "out",
+            error_file: None,
+            elapsed: 1.0,
+            processed_files: &[],
+        },
+        &stats,
+    );
+    cfg.error.as_mut().unwrap().file = dir.path().display().to_string();
+    assert!(write_error_log(&cfg, &stats).is_none());
+}
+
+fn matched_ids(cfg: &Config, files: &[std::path::PathBuf]) -> std::collections::HashSet<String> {
+    let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
+        cfg.filter.as_ref().unwrap(),
+    );
+    super::prepare::scan_transactions(files, &filters).finish(None)
+}
+
+#[test]
+fn output_checks_propagate_bad_paths_and_prescan_skips_missing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gone.log");
+    crate::input::check_output_identity(&Config::default(), &[]).unwrap();
+    let mut cfg = csv_config(dir.path(), "[filter.include]\nmin_runtime_ms=1");
+    let merged = matched_ids(&cfg, std::slice::from_ref(&path));
+    assert!(merged.is_empty());
+    cfg.exporter.csv.as_mut().unwrap().file = dir.path().display().to_string();
+    crate::input::check_output_identity(&cfg, &[]).unwrap();
+    // Windows can report a child of a regular file as NotFound. An interior
+    // NUL makes the metadata query fail on both Windows and Unix.
+    cfg.exporter.csv.as_mut().unwrap().file = "invalid\0output.csv".into();
+    assert!(matches!(
+        crate::input::check_output_identity(&cfg, &[]),
+        Err(crate::error::Error::Io(_))
+    ));
+}
+
+#[test]
+fn fatal_export_failure_takes_priority_over_finalization() {
+    use super::sequential::{RunOutput, finish_export};
+    use crate::error::{Error, ExportError};
+    let path = std::path::Path::new("data.log");
+    let console = super::progress::Console {
+        quiet: true,
+        verbose: false,
+        pb: None,
+    };
+    let file = super::progress::FileProgress::start(
+        &console,
+        path,
+        1,
+        1,
+        &crate::error::ErrorStats::default(),
+    );
+    let mut calls = 0;
+    let mut stats = crate::error::ErrorStats::default();
+    super::record::RecordWriter::process_records(
+        &file,
+        &AtomicBool::new(false),
+        &mut stats,
+        (0..2).map(|_| Ok(crate::model::LogRecord::default())),
+        false,
+        |_, _| {
+            calls += 1;
+            Err(Error::Export(ExportError::Fatal {
+                reason: "primary failure".into(),
+            }))
+        },
+    );
+    assert_eq!(calls, 1);
+    assert!(stats.has_fatal());
+    let first = finish_export(Err(Error::Interrupted), Ok(()));
+    assert!(matches!(first, Err(Error::Interrupted)));
+    let mut run = RunOutput {
+        files: vec![],
+        stats,
+    };
+    let result = run.add_file(path.to_owned(), 0).map(|()| run);
+    let err = finish_export(result, Err(Error::Interrupted))
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("primary failure"));
+}
+
+#[test]
+fn recoverable_write_errors_are_counted_per_record() {
+    use super::{
+        progress::{Console, FileProgress},
+        record::RecordWriter,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.log");
+    std::fs::write(&path, SELECT_RECORD.repeat(2)).unwrap();
+    let cfg = csv_config(dir.path(), "");
+    let mut exporter = crate::exporter::ExporterManager::from_config(&cfg).unwrap();
+    let pipeline = crate::pipeline::Pipeline::new();
+    let mut writer = RecordWriter::new(&cfg, &pipeline, &mut exporter);
+    let console = Console {
+        quiet: true,
+        verbose: false,
+        pb: None,
+    };
+    let file = FileProgress::start(&console, &path, 1, 1, &crate::error::ErrorStats::default());
+    let mut stats = crate::error::ErrorStats::default();
+    writer.write_file(&file, &AtomicBool::new(false), &mut stats);
+    assert_eq!(stats.export_errors, 2);
+    assert_eq!(stats.records_exported, 0);
+    assert!(!stats.has_fatal());
+}
+
+#[test]
+fn report_propagates_a_short_write_in_details_and_trailer() {
+    use crate::error::{ErrorKind, ErrorStats, ParseErrorRecord};
+    let stats = ErrorStats {
+        parse_errors: 2,
+        parse_error_records: vec![ParseErrorRecord {
+            line_number: 0,
+            raw_truncated: "diagnostic".into(),
+            kind: ErrorKind::ParseFailed,
+        }],
+        ..Default::default()
+    };
+    let mut full = vec![];
+    super::report::render_errors(&mut full, &stats).unwrap();
+    for size in [10, full.len() - 1] {
+        let mut buf = vec![0; size];
+        assert_eq!(
+            super::report::render_errors(&mut buf.as_mut_slice(), &stats)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WriteZero
+        );
+    }
+}
+
+#[test]
+fn terminal_input_and_missing_sources_are_not_silently_exported() {
+    crate::logging::tests::ensure_test_logger();
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = csv_config(dir.path(), "[filter.include]\nmin_runtime_ms=1");
+    let flag = AtomicBool::new(false);
+    assert!(super::prepare::resolve_input_files(&cfg, vec![], None, &flag).is_err());
+    let missing = dir.path().join("missing.log");
+    let files = std::slice::from_ref(&missing);
+    let merged = matched_ids(&cfg, files);
+    assert!(merged.is_empty());
+    let mut errors = crate::error::ErrorStats::default();
+    assert_eq!(
+        crate::scanner::scan_files(
+            files,
+            &mut |_, _, _| panic!("expected no records"),
+            &mut errors
+        ),
+        0
+    );
+    assert_eq!(errors.parse_errors, 1);
+    let output = super::sequential::run_sequential(
+        &cfg,
+        &crate::pipeline::Pipeline::new(),
+        files.to_vec(),
+        &super::progress::Console {
+            quiet: true,
+            verbose: false,
+            pb: None,
+        },
+        &flag,
+    )
+    .unwrap();
+    assert_eq!(output.stats.parse_errors, 1);
+    cfg.exporter.csv = None;
+    cfg.logging = Some(crate::config::LoggingConfig {
+        file: Some(dir.path().join("app.log").display().to_string()),
+        ..Default::default()
+    });
+    crate::input::check_logging_identity(&cfg, files, true).unwrap();
+    cfg.exporter.csv = csv_config(dir.path(), "").exporter.csv;
+    cfg.error = Some(crate::config::ErrorLogConfig {
+        file: dir.path().join("errors.log").display().to_string(),
+    });
+    crate::input::check_logging_identity(&cfg, &[], true).unwrap();
+    crate::input::check_logging_identity(&cfg, files, false).unwrap();
+    let source = dir.path().join("source.log");
+    std::fs::write(&source, format!("bad line\n{SELECT_RECORD}")).unwrap();
+    let output = dir.path().join("out.csv");
+    std::fs::write(&output, "keep").unwrap();
+    crate::input::check_output_identity(&cfg, std::slice::from_ref(&source)).unwrap();
+    assert!(crate::input::check_output_identity(&cfg, &[output]).is_err());
+    let merged = matched_ids(&cfg, &[source]);
+    assert_eq!(merged, std::collections::HashSet::from(["1".to_owned()]));
+}
+
+#[test]
+fn row_error_storage_stops_at_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("broken.log");
+    std::fs::write(&file, "malformed").unwrap();
+    let cfg = csv_config(dir.path(), "");
+    let stats = handle_run(&cfg, true, false, &Arc::default()).unwrap();
+    assert_eq!(stats.parse_errors, 1);
+    assert!(stats.parse_error_records.is_empty());
+}
+
+#[test]
+fn input_resolution_prefers_files_and_keeps_nonempty_stream_alive() {
+    use super::prepare::resolve_input_files;
+    let cfg = Config::default();
+    let flag = AtomicBool::new(false);
+    let mut data = &b"payload"[..];
+    let (files, spool) =
+        resolve_input_files(&cfg, vec!["existing".into()], Some(&mut data), &flag).unwrap();
+    assert!(spool.is_none());
+    assert_eq!(files, [std::path::PathBuf::from("existing")]);
+    let (files, spool) = resolve_input_files(&cfg, vec![], Some(&mut data), &flag).unwrap();
+    assert_eq!(std::fs::read(&files[0]).unwrap(), b"payload");
+    drop(spool);
+    assert!(!files[0].exists());
+    assert!(resolve_input_files(&cfg, vec![], Some(&mut data), &flag).is_err());
+}
+
+#[test]
+fn record_loop_distinguishes_recovery_cancellation_and_fatal_errors() {
+    use crate::error::{Error, ExportError};
+    crate::logging::tests::ensure_test_logger();
+    let console = super::progress::Console {
+        quiet: true,
+        verbose: false,
+        pb: None,
+    };
+    let file = super::progress::FileProgress::start(
+        &console,
+        std::path::Path::new("data.log"),
+        1,
+        1,
+        &crate::error::ErrorStats::default(),
+    );
+    for (fatal, cancel, expected) in [(true, false, 1), (false, true, 1023), (false, false, 1024)] {
+        let records = (0..1025).map(|i| {
+            if i == 0 {
+                Err(crate::input::InputParseError::Io(std::io::Error::other(
+                    "bad input",
+                )))
+            } else {
+                Ok(crate::model::LogRecord::default())
+            }
+        });
+        let mut calls = 0;
+        let mut stats = crate::error::ErrorStats::default();
+        super::record::RecordWriter::process_records(
+            &file,
+            &AtomicBool::new(cancel),
+            &mut stats,
+            records,
+            true,
+            |_, _| {
+                calls += 1;
+                if fatal {
+                    return Err(Error::Export(ExportError::Fatal {
+                        reason: "abort".into(),
+                    }));
+                }
+                if calls == 1 {
+                    return Err(Error::Export(ExportError::WriteFailed {
+                        path: "out".into(),
+                        reason: "skip".into(),
+                    }));
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(calls, expected);
+        assert_eq!(stats.has_fatal(), fatal);
+        assert_eq!(stats.parse_errors, 1);
+    }
 }

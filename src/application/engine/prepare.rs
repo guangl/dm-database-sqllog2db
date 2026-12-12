@@ -7,69 +7,101 @@ use crate::input::{check_output_identity, open_log_file};
 use crate::pipeline::filters::FilterProcessor;
 use crate::pipeline::filters::transaction::{TransactionFilters, TransactionMatches};
 use crate::pipeline::{FiltersFeature, Pipeline};
-use log::{info, warn};
+use log::info;
 use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Only an export with distinct input and output files may open the writer.
 pub(super) struct ExportPlan<'a> {
     pub(super) output_file: &'a str,
     pub(super) files: Vec<PathBuf>,
     pub(super) pipeline: Pipeline,
+    _spool: Option<tempfile::NamedTempFile>,
 }
 
 impl<'a> ExportPlan<'a> {
     pub(super) fn prepare(
         cfg: &'a Config,
-        mut files: Vec<PathBuf>,
+        files: Vec<PathBuf>,
         range: TimeRange,
-        quiet: bool,
+        interrupted: &std::sync::atomic::AtomicBool,
     ) -> Result<Self> {
-        let from_stdin = files.is_empty();
-        if from_stdin {
-            let piped = !std::io::stdin().is_terminal();
-            if !piped || cfg!(windows) {
-                #[cfg(windows)]
-                if piped {
-                    warn!("Stdin pipe mode is not supported on Windows. No log files found.");
-                }
-                return Err(ParserError::NoFilesFound {
-                    inputs: cfg.sqllog.inputs.clone(),
-                }
-                .into());
-            }
-            info!("No log files found, reading from stdin (pipe mode)");
-            files.push(PathBuf::from("/dev/stdin"));
-        }
-
+        let mut stdin = std::io::stdin();
+        let piped = cfg!(unix) && !stdin.is_terminal();
+        let (files, spool) = resolve_input_files(
+            cfg,
+            files,
+            piped.then_some(&mut stdin as &mut dyn std::io::Read),
+            interrupted,
+        )?;
         let output_file = cfg.exporter.output_file().ok_or(ConfigError::NoExporters)?;
-        check_output_identity(Path::new(output_file), &files)?;
-        let prescan_files = (!from_stdin).then_some(files.as_slice());
-        let pipeline = prepare_pipeline(cfg.filter.as_ref(), prescan_files, quiet, range);
+        check_output_identity(cfg, &files)?;
+        let pipeline = prepare_pipeline(cfg.filter.as_ref(), &files, range);
         Ok(Self {
             output_file,
             files,
             pipeline,
+            _spool: spool,
         })
     }
 }
 
-/// Compile one filter chain. A regular file can be scanned twice, but a pipe
-/// must evaluate the transaction conditions on individual records.
+/// The parser adapters reopen their path for detection and parsing. Keep the
+/// spool alive until all iterators (including any prescan) have been dropped.
+pub(super) fn resolve_input_files(
+    cfg: &Config,
+    log_files: Vec<PathBuf>,
+    stdin: Option<&mut dyn std::io::Read>,
+    interrupted: &std::sync::atomic::AtomicBool,
+) -> Result<(Vec<PathBuf>, Option<tempfile::NamedTempFile>)> {
+    if !log_files.is_empty() {
+        return Ok((log_files, None));
+    }
+    if let Some(input) = stdin {
+        check_output_identity(cfg, &[PathBuf::from("/dev/stdin")])?;
+        let spool = spool_input(input, interrupted)?;
+        if spool.as_file().metadata()?.len() > 0 {
+            return Ok((vec![spool.path().to_owned()], Some(spool)));
+        }
+    }
+    Err(ParserError::NoFilesFound {
+        inputs: cfg.sqllog.inputs.clone(),
+    }
+    .into())
+}
+
+pub(super) fn spool_input(
+    input: &mut dyn std::io::Read,
+    interrupted: &std::sync::atomic::AtomicBool,
+) -> Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let mut spool = tempfile::NamedTempFile::new()?;
+
+    let mut buffer = [0; 8192];
+    loop {
+        if interrupted.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(crate::error::Error::Interrupted);
+        }
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => spool.write_all(&buffer[..n])?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(spool)
+}
+
+/// Spooling allows the same transaction prescan for file and pipe inputs.
 pub(super) fn prepare_pipeline(
     feature: Option<&FiltersFeature>,
-    prescan_files: Option<&[PathBuf]>,
-    quiet: bool,
+    files: &[PathBuf],
     range: TimeRange,
 ) -> Pipeline {
     let mut pipeline = Pipeline::new();
     if let Some(mut processor) = feature.and_then(FilterProcessor::compile) {
         if let Some(filters) = processor.transaction_filters() {
-            if let Some(files) = prescan_files {
-                processor.apply_prescan(scan_transactions(files, filters));
-            } else {
-                warn_stdin_fallback(quiet);
-            }
+            processor.apply_prescan(scan_transactions(files, filters));
         }
         pipeline.add(Box::new(processor));
     }
@@ -77,20 +109,6 @@ pub(super) fn prepare_pipeline(
         pipeline.add(Box::new(range));
     }
     pipeline
-}
-
-fn warn_stdin_fallback(quiet: bool) {
-    warn!(
-        "Transaction-level filters are configured but stdin pipe mode \
-             cannot pre-scan for transaction IDs. Degrading to per-record matching \
-             (transaction integrity not guaranteed)."
-    );
-    if !quiet {
-        eprintln!(
-            "[WARN] Transaction-level filters with stdin: pre-scan disabled, \
-                 degrading to per-record matching."
-        );
-    }
 }
 
 pub(super) fn scan_transactions(

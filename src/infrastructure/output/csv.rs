@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::model::LogRecord;
 use row::CsvRow;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,7 @@ enum WriteMode {
 pub struct CsvExporter {
     path: PathBuf,
     write_mode: WriteMode,
+    needs_separator: bool,
     writer: Option<BufWriter<File>>,
     stats: ExportStats,
     row: CsvRow,
@@ -61,6 +62,7 @@ impl CsvExporter {
             path: path.to_path_buf(),
             write_mode: WriteMode::Truncate,
             writer: None,
+            needs_separator: false,
             stats: ExportStats::new(),
             row: CsvRow::new(),
             projection,
@@ -83,16 +85,14 @@ impl CsvExporter {
 }
 
 fn open_for_write(path: &Path, mode: WriteMode) -> Result<File> {
-    ensure_parent_dir(path).map_err(|e| write_failure(path, "create dir", &e))?;
+    ensure_parent_dir(path).map_err(write_failure(path, "create dir"))?;
     let mut options = OpenOptions::new();
     options.create(true);
     match mode {
         WriteMode::Append => options.read(true).append(true),
         WriteMode::Truncate => options.write(true).truncate(true),
     };
-    options
-        .open(path)
-        .map_err(|e| write_failure(path, "open", &e))
+    options.open(path).map_err(write_failure(path, "open"))
 }
 
 /// Read at most one header, allowing an extra byte for a CRLF terminator.
@@ -101,11 +101,12 @@ fn verify_header(file: &File, path: &Path, header: &[u8]) -> Result<()> {
     BufReader::new(file)
         .take(header.len() as u64 + 1)
         .read_until(b'\n', &mut existing)
-        .map_err(|e| write_failure(path, "read CSV header", &e))?;
+        .map_err(write_failure(path, "read CSV header"))?;
     if existing
         .strip_suffix(b"\r\n")
         .or_else(|| existing.strip_suffix(b"\n"))
-        != header.strip_suffix(b"\n")
+        .unwrap_or(&existing)
+        != &header[..header.len() - 1]
     {
         return Err(write_error(
             path,
@@ -123,12 +124,21 @@ impl Exporter for CsvExporter {
             && file.metadata().is_ok_and(|meta| meta.len() > 0);
         let header = self.build_header();
         let mut writer = BufWriter::with_capacity(1024 * 1024, file);
+        self.needs_separator = false;
         if append_existing {
             verify_header(writer.get_ref(), &self.path, &header)?;
+            // Only add a missing line break if a new record actually follows.
+            let mut last = [0];
+            let mut reader = writer.get_ref();
+            reader
+                .seek(SeekFrom::End(-1))
+                .and_then(|_| reader.read_exact(&mut last))
+                .map_err(write_failure(&self.path, "read CSV tail"))?;
+            self.needs_separator = last[0] != b'\n';
         } else {
             writer
                 .write_all(&header)
-                .map_err(|e| write_failure(&self.path, "write header", &e))?;
+                .map_err(write_failure(&self.path, "write header"))?;
         }
         self.writer = Some(writer);
         Ok(())
@@ -160,18 +170,19 @@ impl Exporter for CsvExporter {
         let bytes = self
             .row
             .encode(sqllog, normalized, &self.projection, include_pm);
+        let separator: &[u8] = if self.needs_separator { b"\n" } else { b"" };
         writer
-            .write_all(bytes)
-            .map_err(|e| write_failure(path, "write", &e))?;
+            .write_all(separator)
+            .and_then(|()| writer.write_all(bytes))
+            .map_err(write_failure(path, "write"))?;
+        self.needs_separator = false;
         self.stats.record_success();
         Ok(())
     }
 
     fn finalize(&mut self) -> Result<()> {
         if let Some(mut writer) = self.writer.take() {
-            writer
-                .flush()
-                .map_err(|e| write_failure(&self.path, "flush", &e))?;
+            writer.flush().map_err(write_failure(&self.path, "flush"))?;
         }
         Ok(())
     }

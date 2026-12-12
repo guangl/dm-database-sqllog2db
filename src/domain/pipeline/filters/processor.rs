@@ -10,6 +10,7 @@ pub(crate) struct FilterProcessor {
     metadata: MetadataFilters,
     transactions: TransactionFilters,
     trxids: Option<TrxidSet>,
+    prescanned: bool,
 }
 
 impl std::fmt::Debug for FilterProcessor {
@@ -22,7 +23,12 @@ impl std::fmt::Debug for FilterProcessor {
 
 impl FilterProcessor {
     pub(crate) fn compile(feature: &FiltersFeature) -> Option<Self> {
-        let processor = Self::from_feature(feature);
+        let mut processor = Self::from_feature(feature);
+        if !processor.transactions.is_empty()
+            && let Some(ids) = processor.trxids.take()
+        {
+            processor.transactions.include_explicit(ids);
+        }
         (feature.include.has_filters()
             || feature.exclude.has_filters()
             || !processor.transactions.is_empty())
@@ -38,29 +44,41 @@ impl FilterProcessor {
             metadata: MetadataFilters::new(feature),
             transactions: TransactionFilters::new(feature),
             trxids: feature.include.trxids.clone(),
+            prescanned: false,
         }
     }
 
     pub(crate) fn transaction_filters(&self) -> Option<&TransactionFilters> {
-        (!self.transactions.is_empty()).then_some(&self.transactions)
+        (!self.prescanned && !self.transactions.is_empty()).then_some(&self.transactions)
     }
 
     /// Replace record-level conditions with the selected IDs. An empty result rejects all rows.
     pub(crate) fn apply_prescan(&mut self, matches: TransactionMatches) {
         self.trxids = Some(matches.finish(self.trxids.take()));
-        self.transactions = TransactionFilters::default();
+        self.prescanned = true;
     }
 }
 
 impl LogProcessor for FilterProcessor {
     fn process(&self, record: &LogRecord) -> bool {
-        self.range.contains(&record.ts)
-            && self.transactions.accepts(record)
-            && self.metadata.accepts(record)
-            && self
-                .trxids
+        if !self.range.contains(&record.ts) || !self.metadata.accepts(record) {
+            return false;
+        }
+        if self.prescanned {
+            // Events without a transaction ID cannot be grouped with other events.
+            if record.trxid.is_empty() {
+                return !self.transactions.is_empty() && self.transactions.accepts(record);
+            }
+            self.trxids
                 .as_ref()
-                .is_none_or(|ids| ids.contains(&record.trxid))
+                .is_some_and(|ids| ids.contains(&record.trxid))
+        } else {
+            self.transactions.accepts(record)
+                && self
+                    .trxids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(record.transaction_id()))
+        }
     }
 }
 

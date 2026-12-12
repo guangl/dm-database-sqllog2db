@@ -222,3 +222,20 @@ fn test_format_error_output_config_parse_failed_is_critical() {
         "should not use old Suggestion: prefix, got: {formatted}"
     );
 }
+
+#[test]
+fn cli_distinguishes_interruption_and_io_failure() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    export::interrupt_callback(flag.clone())();
+    assert!(flag.load(Ordering::Acquire));
+    assert_eq!(finish(Err(Error::Interrupted)), 130);
+    assert_eq!(finish(Ok(7)), 7);
+    assert_eq!(
+        finish(Err(Error::Io(std::io::Error::other("failed")))),
+        EXIT_FATAL
+    );
+}

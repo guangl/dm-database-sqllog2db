@@ -71,6 +71,13 @@ fn dispatch(cli: Cli) -> Result<i32> {
         }) => {
             let (mut cfg, range) = runtime::load_source(source)?;
             cfg.validate_for_stats()?;
+            if cfg.logging.as_ref().is_some_and(|log| log.file.is_some()) {
+                crate::engine::check_logging_identity(
+                    &cfg,
+                    &crate::input::configured_files(&cfg)?,
+                    false,
+                )?;
+            }
             verbosity.init_logging(&mut cfg)?;
             stats::handle_stats_with_detail(
                 &cfg,

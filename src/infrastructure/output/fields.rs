@@ -89,7 +89,7 @@ impl<'a> RecordValues<'a> {
             OutputField::SessionId => FieldValue::Text(Some(&record.sess_id)),
             OutputField::ThreadId => FieldValue::Text(Some(&record.thrd_id)),
             OutputField::Username => FieldValue::Text(Some(&record.username)),
-            OutputField::TransactionId => FieldValue::Text(Some(&record.trxid)),
+            OutputField::TransactionId => FieldValue::Text(Some(record.transaction_id())),
             OutputField::Statement => FieldValue::Text(Some(&record.statement)),
             OutputField::AppName => FieldValue::Text(Some(&record.appname)),
             OutputField::ClientIp => FieldValue::Text(Some(strip_ip_prefix(&record.client_ip))),

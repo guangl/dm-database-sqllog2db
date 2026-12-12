@@ -32,28 +32,35 @@ pub fn parse_params(body: &str) -> Option<Vec<ParamValue>> {
     let mut rest = inner.trim_start();
 
     while !rest.is_empty() {
-        let (value, tail) = parse_one_entry(rest)?;
-        params.push(value);
+        let (sequence, value, tail) = parse_one_entry(rest)?;
+        params.push((sequence, value));
         rest = tail.trim_start();
         if let Some(t) = rest.strip_prefix(',') {
             rest = t.trim_start();
         }
     }
 
-    Some(params)
+    // Validate dense zero-based slots without allocating by an untrusted index.
+    params.sort_unstable_by_key(|(sequence, _)| *sequence);
+    params
+        .into_iter()
+        .enumerate()
+        .map(|(index, (sequence, value))| (sequence == index).then_some(value))
+        .collect()
 }
 
 /// Parse one `(seqno, type, value)` entry from the front of `s`.
-/// Returns `(parsed_value, remaining_input)`.
-fn parse_one_entry(s: &str) -> Option<(ParamValue, &str)> {
-    let (_, fields) = s.strip_prefix('(')?.split_once(',')?;
+/// Returns `(sequence, parsed_value, remaining_input)`.
+fn parse_one_entry(s: &str) -> Option<(usize, ParamValue, &str)> {
+    let (sequence, fields) = s.strip_prefix('(')?.split_once(',')?;
+    let sequence = sequence.trim().parse().ok()?;
     let (_, value) = fields.split_once(',')?;
     let value = value.trim_start();
 
     if value.starts_with('\'') {
         let end = crate::domain::sql_text::quoted_end(value.as_bytes())?;
         let tail = value[end..].trim_start().strip_prefix(')')?;
-        return Some((ParamValue::Quoted(value[..end].to_owned()), tail));
+        return Some((sequence, ParamValue::Quoted(value[..end].to_owned()), tail));
     }
 
     let (raw, tail) = value.split_once(')')?;
@@ -61,5 +68,5 @@ fn parse_one_entry(s: &str) -> Option<(ParamValue, &str)> {
         "" => ParamValue::Null,
         literal => ParamValue::Bare(literal.to_owned()),
     };
-    Some((value, tail))
+    Some((sequence, value, tail))
 }

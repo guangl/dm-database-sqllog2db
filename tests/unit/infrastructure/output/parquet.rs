@@ -223,3 +223,88 @@ fn arrow_batch_resets_builders_and_limits_after_each_drain() {
     assert_eq!(values.value(0), "SELECT 2");
     assert!(batch.take().unwrap().is_none());
 }
+
+#[test]
+fn parquet_lifecycle_errors_and_drop_preserve_valid_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("result.parquet");
+    for compression in [ParquetCompression::Snappy, ParquetCompression::Uncompressed] {
+        let cfg = ParquetExporterConfig {
+            file: path.display().to_string(),
+            overwrite: true,
+            compression,
+            ..Default::default()
+        };
+        let mut out = ParquetExporter::from_config(&cfg);
+        assert!(format!("{out:?}").contains("result.parquet"));
+        assert!(
+            out.export(&sample_record())
+                .unwrap_err()
+                .to_string()
+                .contains("not initialized")
+        );
+        out.initialize().unwrap();
+        out.export(&sample_record()).unwrap();
+        assert!(format!("{out:?}").contains("buffered_rows: 1"));
+        drop(out);
+        assert_eq!(
+            ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap())
+                .unwrap()
+                .metadata()
+                .file_metadata()
+                .num_rows(),
+            1
+        );
+        let mut out = ParquetExporter::from_config(&cfg);
+        out.initialize().unwrap();
+        out.export(&sample_record()).unwrap();
+        out.writer.as_mut().unwrap().batch.schema =
+            std::sync::Arc::new(arrow_schema::Schema::empty());
+        assert!(
+            out.finalize()
+                .unwrap_err()
+                .to_string()
+                .contains("build record batch failed")
+        );
+    }
+}
+
+#[test]
+fn parquet_parent_creation_error_includes_output_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("file");
+    std::fs::write(&parent, "keep").unwrap();
+    let mut output = ParquetExporter::from_config(&ParquetExporterConfig {
+        file: parent.join("sub/out.parquet").display().to_string(),
+        ..Default::default()
+    });
+    assert!(
+        output
+            .initialize()
+            .unwrap_err()
+            .to_string()
+            .contains("out.parquet")
+    );
+}
+
+#[test]
+fn finalize_is_idempotent_and_reports_a_read_only_sink() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("readonly");
+    std::fs::write(&path, "keep").unwrap();
+    let mut out = ParquetExporter::from_config(&ParquetExporterConfig::default());
+    out.finalize().unwrap();
+    let batch = super::ArrowBatch::new(&[OutputField::Sql], 1);
+    let encoder =
+        super::ArrowWriter::try_new(File::open(&path).unwrap(), batch.schema.clone(), None)
+            .unwrap();
+    out.writer = Some(super::ParquetWriter { encoder, batch });
+    assert!(
+        out.finalize()
+            .unwrap_err()
+            .to_string()
+            .contains("finalize failed")
+    );
+    out.finalize().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"keep");
+}

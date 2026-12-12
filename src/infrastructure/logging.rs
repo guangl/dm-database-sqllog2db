@@ -226,4 +226,4 @@ fn install_logger(
 
 #[cfg(test)]
 #[path = "../../tests/unit/infrastructure/logging.rs"]
-mod tests;
+pub(crate) mod tests;

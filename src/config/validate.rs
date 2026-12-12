@@ -36,9 +36,22 @@ impl Config {
         self.sqllog.validate()?;
         if matches!(scope, Scope::Export) {
             self.validate_output_fields()?;
+            self.validate_filter_time_range()?;
         }
         crate::stats::config::validate_stats_time_range(&self.stats)?;
         self.validate_error_log()
+    }
+
+    pub(crate) fn validate_filter_time_range(&self) -> Result<()> {
+        if let Some(filter) = &self.filter {
+            crate::domain::time_range::validate_bounds(
+                filter.include.start_ts.as_deref(),
+                filter.include.end_ts.as_deref(),
+                "filter.include.start_ts",
+                "filter.include.end_ts",
+            )?;
+        }
+        Ok(())
     }
 
     fn validate_error_log(&self) -> Result<()> {
@@ -54,8 +67,10 @@ impl Config {
         Ok(())
     }
 
-    fn validate_output_fields(&self) -> Result<()> {
-        if let Some(names) = self.output.as_ref().and_then(|o| o.fields.as_ref()) {
+    pub(crate) fn validate_output_fields(&self) -> Result<()> {
+        if let Some(output) = &self.output
+            && let Some(names) = &output.fields
+        {
             for name in names {
                 if !crate::pipeline::FIELD_NAMES.contains(&name.as_str()) {
                     return Err(Error::Config(ConfigError::InvalidValue {
@@ -67,6 +82,20 @@ impl Config {
                         ),
                     }));
                 }
+            }
+            let metrics = !matches!(self.exporter.active(), Some(super::exporter::ActiveExporter::Csv(csv)) if !csv.include_performance_metrics);
+            if !names.is_empty()
+                && !output.ordered_fields().iter().any(|field| {
+                    (*field != crate::pipeline::OutputField::NormalizedSql
+                        || self.replace_parameters.is_some())
+                        && (metrics || field.kind() != crate::pipeline::FieldKind::Metric)
+                })
+            {
+                return Err(ConfigError::InvalidValue {
+                    field: "output.fields".into(),
+                    value: format!("{names:?}"),
+                    reason: "no columns remain after applying replace_parameters and include_performance_metrics".into(),
+                }.into());
             }
         }
         Ok(())

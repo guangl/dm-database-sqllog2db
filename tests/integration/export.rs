@@ -44,11 +44,9 @@ fn test_handle_run_empty_dir_unix_behavior() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("Processing: /dev/stdin"), "{stderr}");
-    let csv = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
-    assert!(csv.starts_with("ts,ep,"));
-    assert_eq!(csv.lines().count(), 1);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("No log files found"), "{stderr}");
+    assert!(!dir.path().join("out.csv").exists());
 }
 
 #[test]

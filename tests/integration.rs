@@ -4,6 +4,7 @@ mod integration {
     mod commands;
     mod diagnostics;
     mod export;
+    mod export_regressions;
     mod init;
     mod multi_file;
     mod pipeline;

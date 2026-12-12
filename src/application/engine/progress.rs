@@ -103,7 +103,7 @@ pub(super) fn make_progress_bar(show_progress: bool, total_files: usize) -> Opti
         let bar = ProgressBar::new(total_files as u64);
         bar.set_style(
             ProgressStyle::with_template("{spinner:.cyan} [{pos}/{len}] {wide_msg} | eta {eta}")
-                .unwrap_or_else(|_| ProgressStyle::default_bar())
+                .unwrap_or(ProgressStyle::default_bar())
                 .tick_chars("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ "),
         );
         bar.enable_steady_tick(std::time::Duration::from_millis(80));

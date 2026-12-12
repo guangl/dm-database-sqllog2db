@@ -3,11 +3,28 @@ use super::progress::FileProgress;
 use crate::config::Config;
 use crate::error::{ErrorStats, Result};
 use crate::exporter::ExporterManager;
-use crate::input::export_records;
+use crate::input::{InputParseError, export_records};
 use crate::model::LogRecord;
 use crate::pipeline::Pipeline;
 use crate::pipeline::normalizer::Normalizer;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A fatal write invalidates this export. Recoverable errors only skip the row.
+fn record_export_error(stats: &mut ErrorStats, path: &Path, error: &crate::error::Error) -> bool {
+    crate::logging::report_error(format_args!(
+        "[{}] {}: {error}",
+        error.severity(),
+        path.display()
+    ));
+    if error.is_fatal() {
+        stats.set_fatal(error.to_string());
+        true
+    } else {
+        stats.add_export_error();
+        false
+    }
+}
 
 pub(super) struct RecordWriter<'a> {
     pipeline: &'a Pipeline,
@@ -74,20 +91,33 @@ impl<'a> RecordWriter<'a> {
                 return;
             }
         };
+        Self::process_records(
+            file,
+            interrupted,
+            stats,
+            records,
+            self.collect_parse_errors,
+            |record, stats| self.write_record(record, stats),
+        );
+    }
+
+    pub(super) fn process_records(
+        file: &FileProgress<'_>,
+        interrupted: &AtomicBool,
+        stats: &mut ErrorStats,
+        records: impl Iterator<Item = std::result::Result<LogRecord, InputParseError>>,
+        collect_errors: bool,
+        mut write: impl FnMut(&LogRecord, &mut ErrorStats) -> Result<()>,
+    ) {
+        let path = file.path;
+
         for (index, result) in records.enumerate() {
             match result {
                 Ok(record) => {
-                    if let Err(e) = self.write_record(&record, stats) {
-                        crate::logging::report_error(format_args!(
-                            "[{}] {}: {e}",
-                            e.severity(),
-                            path.display()
-                        ));
-                        if e.is_fatal() {
-                            stats.set_fatal(e.to_string());
-                            break;
-                        }
-                        stats.add_export_error();
+                    if let Err(e) = write(&record, stats)
+                        && record_export_error(stats, path, &e)
+                    {
+                        break;
                     }
                 }
                 Err(e) => {
@@ -96,7 +126,7 @@ impl<'a> RecordWriter<'a> {
                         "skipping malformed record in '{}': {e}",
                         path.display()
                     );
-                    stats.record_parse_failure(path, &e, self.collect_parse_errors);
+                    stats.record_parse_failure(path, &e, collect_errors);
                 }
             }
             // Check every input batch even if all records were rejected or malformed.

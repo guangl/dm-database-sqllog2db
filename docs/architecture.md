@@ -89,7 +89,7 @@ CSV 和 Parquet 统一由 `application/engine/sequential.rs` 按输入顺序逐�
 
 `FilterProcessor::compile` 只为有条件的字段构建匹配组。同一字段内的多个值任选其一，所有包含字段都必须匹配，命中任一排除字段即丢弃。没有有效条件时，空管道跳过处理器调用。
 
-配置 SQL 或指标条件时，`prepare.rs` 先扫描全部输入文件。`TransactionMatches` 合并命中的事务 ID 和显式指定的 ID，最后移除任何文件中命中过排除条件的事务。结果集合直接交给过滤器，原始配置保持不变。预扫描后集合为空表示没有事务入选，配置里的空列表则表示不启用该条件。标准输入无法重读，程序会警告并逐条匹配。
+配置 SQL 或指标条件时，`prepare.rs` 先扫描全部输入文件。`TransactionMatches` 合并命中的事务 ID 和显式指定的 ID，最后移除任何文件中命中过排除条件的事务。结果集合直接交给过滤器，原始配置保持不变。预扫描后集合为空表示没有事务入选，配置里的空列表则表示不启用该条件。Unix 管道输入会先写入临时文件，供格式识别、事务预扫描和导出重复读取，处理结束后自动删除。空输入返回未找到日志的错误。缺少事务 ID 的记录逐条匹配。
 
 开启参数替换且实际导出列包含 `normalized_sql` 时才创建 `Normalizer`。参数绑定以 session 和 statement 为键，进入下一个文件时清空。即使 PARAMS 记录被过滤，也会更新缓存，后续通过过滤的执行记录仍能回填。`normalizer/params.rs` 解析绑定值，`normalizer/placeholders.rs` 识别引号外的 `?` 和 `:N` 并写入可复用的缓冲区。`domain/pipeline/normalizer.rs` 负责按标签和缓存选择是否回填。
 

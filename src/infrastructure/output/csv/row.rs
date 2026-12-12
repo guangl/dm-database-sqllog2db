@@ -44,8 +44,10 @@ impl CsvRow {
     #[inline]
     fn write(&mut self, value: FieldValue<'_>) {
         match value {
-            FieldValue::Text(Some(text)) => self.bytes.extend_from_slice(text.as_bytes()),
-            FieldValue::Sql(Some(sql)) => {
+            FieldValue::Text(Some(text)) if !text.contains([',', '"', '\r', '\n']) => {
+                self.bytes.extend_from_slice(text.as_bytes());
+            }
+            FieldValue::Text(Some(sql)) | FieldValue::Sql(Some(sql)) => {
                 self.bytes.push(b'"');
                 write_csv_escaped(&mut self.bytes, sql.as_bytes());
                 self.bytes.push(b'"');

@@ -215,7 +215,7 @@ impl StatsAccumulator {
         if !self.range.contains(&record.ts) {
             return;
         }
-        if self.track_slow {
+        if self.track_slow && pattern_elapsed_us.is_some() {
             self.push_slow(record, file_index);
         }
 

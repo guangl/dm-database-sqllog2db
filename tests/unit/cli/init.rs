@@ -14,6 +14,7 @@ fn test_wizard_all_defaults() {
         Some("outputs/sqllog.parquet")
     );
     assert!(answers.csv_file.is_none());
+    assert!(answers.render().contains("outputs/sqllog.parquet"));
 }
 
 #[test]

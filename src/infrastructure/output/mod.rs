@@ -95,6 +95,17 @@ impl ExportStats {
         Self::default()
     }
 
+    fn flush_summary(self) -> String {
+        if self.flush_operations > 0 {
+            format!(
+                " | flushed: {} times (recent {} entries)",
+                self.flush_operations, self.last_flush_size
+            )
+        } else {
+            String::new()
+        }
+    }
+
     pub fn record_success(&mut self) {
         self.exported += 1;
     }
@@ -128,18 +139,19 @@ fn write_error(path: &Path, reason: impl Into<String>) -> Error {
     })
 }
 
-fn write_failure(
-    path: &Path,
-    operation: &str,
-    source: &(dyn std::error::Error + 'static),
-) -> Error {
-    write_error(
-        path,
-        format!(
-            "{operation} failed: {}",
-            io_diagnostic::describe_source(source)
-        ),
-    )
+fn write_failure<'a, E: std::error::Error + 'static>(
+    path: &'a Path,
+    operation: &'static str,
+) -> impl FnOnce(E) -> Error + 'a {
+    move |source| {
+        write_error(
+            path,
+            format!(
+                "{operation} failed: {}",
+                io_diagnostic::describe_source(&source)
+            ),
+        )
+    }
 }
 
 /// 确保输出文件的父目录存在

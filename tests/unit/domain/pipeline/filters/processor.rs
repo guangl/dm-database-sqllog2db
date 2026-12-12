@@ -348,3 +348,30 @@ fn regression_end_ts_includes_entire_final_second() {
         assert_eq!(proc.process_with_meta(&record), accepted);
     }
 }
+
+#[test]
+fn excluded_threads_match_through_the_processor_trait() {
+    let f: FiltersFeature = toml::from_str("[exclude]\nthreads=['t']\nsql=['secret']").unwrap();
+    let filter = FilterProcessor::from_feature(&f);
+    assert!(!filter.process(&make_record("user", "127.0.0.1", "trx", None)));
+    assert!(!format!("{filter:?}").contains("secret"));
+    assert_eq!(
+        crate::pipeline::FieldMask::default(),
+        crate::pipeline::FieldMask::ALL
+    );
+}
+
+#[test]
+fn every_metadata_list_activates_the_filter_independently() {
+    for field in ["users", "ips", "sessions", "threads", "apps", "tags"] {
+        for group in ["include", "exclude"] {
+            let cfg: Config =
+                toml::from_str(&format!("[filter.{group}]\n{field}=['absent']")).unwrap();
+            let pipeline = FilterProcessor::compile(cfg.filter.as_ref().unwrap()).unwrap();
+            assert_eq!(
+                pipeline.process(&make_record("user", "ip", "trx", None)),
+                group == "exclude"
+            );
+        }
+    }
+}

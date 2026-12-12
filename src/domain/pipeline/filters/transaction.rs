@@ -8,6 +8,7 @@ enum Condition {
     RuntimeAtLeast(f32),
     RowCountAtLeast(u32),
     ExecIds(HashSet<i64>),
+    ExplicitIds(TrxidSet),
     SqlContains(String),
 }
 
@@ -16,7 +17,8 @@ impl Condition {
         match self {
             Self::RuntimeAtLeast(ms) => record.exectime >= *ms,
             Self::RowCountAtLeast(count) => record.rowcount >= *count,
-            Self::ExecIds(ids) => ids.contains(&record.exec_id),
+            Self::ExecIds(ids) => !record.trxid.is_empty() && ids.contains(&record.exec_id),
+            Self::ExplicitIds(ids) => ids.contains(record.transaction_id()),
             Self::SqlContains(pattern) => record.sql.contains(pattern),
         }
     }
@@ -69,6 +71,13 @@ impl TransactionFilters {
         }
     }
 
+    // Explicit IDs match the displayed value. Prescan stores the scoped key.
+    pub(super) fn include_explicit(&mut self, ids: TrxidSet) {
+        if !self.include.is_empty() {
+            self.include.push(Condition::ExplicitIds(ids));
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.include.is_empty() && self.exclude.is_empty()
     }
@@ -94,6 +103,9 @@ pub(crate) struct TransactionMatches {
 
 impl TransactionMatches {
     pub(crate) fn observe(&mut self, filters: &TransactionFilters, record: LogRecord) {
+        if record.trxid.is_empty() {
+            return;
+        }
         // A veto wins even when an earlier or later file selects the same ID.
         if filters.excludes(&record) {
             self.excluded.insert(record.trxid);

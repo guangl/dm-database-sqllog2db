@@ -28,11 +28,11 @@ impl ParquetWriter {
         if let Some(batch) = self
             .batch
             .take()
-            .map_err(|e| write_failure(path, "build record batch", &e))?
+            .map_err(write_failure(path, "build record batch"))?
         {
             self.encoder
                 .write(&batch)
-                .map_err(|e| write_failure(path, "write row group", &e))?;
+                .map_err(write_failure(path, "write row group"))?;
         }
         Ok(())
     }
@@ -106,11 +106,11 @@ impl Exporter for ParquetExporter {
             .create_new(!self.overwrite)
             .truncate(self.overwrite)
             .open(&self.path)
-            .map_err(|e| write_failure(&self.path, "open", &e))?;
+            .map_err(write_failure(&self.path, "open"))?;
 
         let batch = ArrowBatch::new(&self.projection.fields, self.row_group_rows);
         let encoder = ArrowWriter::try_new(file, batch.schema.clone(), Some(self.properties()))
-            .map_err(|e| write_failure(&self.path, "initialize writer", &e))?;
+            .map_err(write_failure(&self.path, "initialize writer"))?;
         self.writer = Some(ParquetWriter { encoder, batch });
         Ok(())
     }
@@ -144,7 +144,7 @@ impl Exporter for ParquetExporter {
             writer
                 .encoder
                 .close()
-                .map_err(|e| write_failure(&self.path, "finalize", &e))?;
+                .map_err(write_failure(&self.path, "finalize"))?;
         }
         Ok(())
     }

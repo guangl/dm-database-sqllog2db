@@ -166,3 +166,9 @@ fn preflight_reuses_ordered_inputs_and_excludes_diagnostics() {
         crate::input::configured_files(&cfg).unwrap()
     );
 }
+
+#[test]
+fn invalid_glob_is_a_scan_error() {
+    let result = check(&config_with_log_dir("[bad"));
+    assert!(result.errors[0].contains("扫描日志路径失败"));
+}

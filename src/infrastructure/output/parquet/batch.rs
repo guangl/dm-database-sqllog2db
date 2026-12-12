@@ -126,3 +126,7 @@ impl ArrowBatch {
         RecordBatch::try_new(self.schema.clone(), arrays).map(Some)
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit/infrastructure/output/parquet_batch.rs"]
+mod tests;

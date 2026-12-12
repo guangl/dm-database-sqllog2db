@@ -25,18 +25,18 @@ pub(super) fn execute(
         "--to",
     )?;
     cfg.validate()?;
+    let started = Instant::now();
+    let inputs = preflight::check(&cfg);
+    engine::check_logging_identity(&cfg, &inputs.files, true)?;
     verbosity.init_logging(&mut cfg)?;
     log::info!("Application started");
     log::info!("Configuration validation passed");
 
-    let started = Instant::now();
-    let inputs = preflight::check(&cfg);
     if inputs.print_and_check() {
         return Ok(EXIT_FATAL);
     }
     let interrupted = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&interrupted);
-    let _ = ctrlc::set_handler(move || flag.store(true, Ordering::Release));
+    let _ = ctrlc::set_handler(interrupt_callback(Arc::clone(&interrupted)));
     let options = RunOptions {
         quiet: verbosity == Verbosity::Quiet,
         verbose: verbosity == Verbosity::Verbose,
@@ -44,6 +44,12 @@ pub(super) fn execute(
     };
     let stats = engine::run_with_files(&cfg, options, &interrupted, inputs.files, started)?;
     Ok(exit_code(&stats))
+}
+
+pub(super) fn interrupt_callback(flag: Arc<AtomicBool>) -> impl Fn() {
+    move || {
+        flag.store(true, Ordering::Release);
+    }
 }
 
 pub(super) fn exit_code(stats: &ErrorStats) -> i32 {

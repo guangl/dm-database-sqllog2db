@@ -58,24 +58,20 @@ impl ExporterManager {
     }
 
     pub(crate) fn log_stats(&self) {
-        if let Some(s) = self.stats_snapshot() {
-            info!(
-                "Export stats: {} => success: {}, failed: {}, skipped: {} (total: {}){}",
-                self.name(),
-                s.exported,
-                s.failed,
-                s.skipped,
-                s.total(),
-                if s.flush_operations > 0 {
-                    format!(
-                        " | flushed: {} times (recent {} entries)",
-                        s.flush_operations, s.last_flush_size
-                    )
-                } else {
-                    String::new()
-                }
-            );
-        }
+        info!("{}", self.summary());
+    }
+
+    pub(super) fn summary(&self) -> String {
+        let stats = self.stats_snapshot().unwrap_or_default();
+        format!(
+            "Export stats: {} => success: {}, failed: {}, skipped: {} (total: {}){}",
+            self.name(),
+            stats.exported,
+            stats.failed,
+            stats.skipped,
+            stats.total(),
+            stats.flush_summary()
+        )
     }
 
     pub(crate) fn name(&self) -> &'static str {

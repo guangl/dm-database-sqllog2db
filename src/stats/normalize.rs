@@ -35,12 +35,10 @@ pub fn normalize_sql(sql: &str) -> String {
                 output.push(b'?');
                 continue;
             }
-        } else if byte.is_ascii_digit()
-            || (expects_operand
-                && matches!(byte, b'+' | b'-')
-                && rest.get(1).is_some_and(u8::is_ascii_digit))
+        } else if starts_number(rest)
+            || (expects_operand && matches!(byte, b'+' | b'-') && starts_number(&rest[1..]))
         {
-            let digits = start + usize::from(!byte.is_ascii_digit());
+            let digits = start + usize::from(matches!(byte, b'+' | b'-'));
             cursor = skip_number_literal(bytes, digits, len);
             output.push(b'?');
             expects_operand = false;
@@ -87,11 +85,16 @@ fn is_ident_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'#') || !byte.is_ascii()
 }
 
+fn starts_number(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(u8::is_ascii_digit)
+        || (bytes.first() == Some(&b'.') && bytes.get(1).is_some_and(u8::is_ascii_digit))
+}
+
 /// 跳过数字字面量（整数或浮点数）。
 ///
-/// `start` 是数字字面量的第一个数字位置。
+/// `start` 是数字或小数点的起始位置。
 /// 返回数字字面量结束后的下一个游标位置。
-/// 支持浮点格式：整数部分后跟 `.` 再跟至少一个数字（如 `3.14`）。
+/// 支持可选的十进制指数，如 3.14e-2、.5E3 和 1.e6。
 fn skip_number_literal(bytes: &[u8], start: usize, len: usize) -> usize {
     let mut cursor = start;
     // 跳过整数部分
@@ -103,6 +106,21 @@ fn skip_number_literal(bytes: &[u8], start: usize, len: usize) -> usize {
         cursor += 1; // 跳过 `.`
         while cursor < len && bytes[cursor].is_ascii_digit() {
             cursor += 1;
+        }
+    }
+    // Keep the log's trailing period unless a complete exponent follows it.
+    let exp_marker = cursor
+        + usize::from(bytes.get(cursor) == Some(&b'.') && !bytes[start..cursor].contains(&b'.'));
+    if matches!(bytes.get(exp_marker), Some(b'e' | b'E')) {
+        let mut exponent = exp_marker + 1;
+        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
+            exponent += 1;
+        }
+        if bytes.get(exponent).is_some_and(u8::is_ascii_digit) {
+            cursor = exponent + 1;
+            while cursor < len && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
         }
     }
     cursor
