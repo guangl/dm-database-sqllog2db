@@ -344,6 +344,7 @@ fn test_run_summary() {
         &stats,
     );
 }
+
 #[test]
 fn test_min_row_count_zero_matches_all_records() {
     use crate::pipeline::FiltersFeature;
@@ -375,9 +376,9 @@ fn test_min_row_count_zero_matches_all_records() {
     let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
         cfg.filter.as_ref().unwrap(),
     );
-    let matched = super::prepare::scan_for_trxids_by_transaction_filters(&[logfile], &filters);
+    let matched = super::prepare::scan_transactions(&[logfile], &filters).finish(None);
     assert_eq!(
-        matched.included.len(),
+        matched.len(),
         3,
         "min_row_count=0 应匹配所有记录（全匹配 Filter），实际匹配: {matched:?}",
     );
@@ -420,11 +421,10 @@ fn test_scan_for_trxids_by_transaction_filters_dedup_across_files() {
     let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
         cfg.filter.as_ref().unwrap(),
     );
-    let mut matched =
-        super::prepare::scan_for_trxids_by_transaction_filters(&[file1, file2], &filters)
-            .included
-            .into_iter()
-            .collect::<Vec<_>>();
+    let mut matched = super::prepare::scan_transactions(&[file1, file2], &filters)
+        .finish(None)
+        .into_iter()
+        .collect::<Vec<_>>();
     matched.sort();
     assert_eq!(
         matched,
@@ -436,7 +436,6 @@ fn test_scan_for_trxids_by_transaction_filters_dedup_across_files() {
 /// 同一事务的 SQL 分布在不同文件，排除条件必须优先于包含条件与显式 ID。
 #[test]
 fn test_two_group_transaction_filters_across_files() {
-    use crate::pipeline::filters::build_pipeline;
     let dir = tempfile::TempDir::new().unwrap();
     let files: Vec<_> = ["a.log", "b.log"].map(|name| dir.path().join(name)).into();
     let line = |id, sql: &str, ms| {
@@ -465,6 +464,11 @@ fn test_two_group_transaction_filters_across_files() {
             vec!["2", "2"],
         ),
         ("[filter.exclude]\nmin_runtime_ms = 50", vec!["3"]),
+        // With no include conditions, prescan selects every ID before vetoes.
+        (
+            "[filter.include]\ntrxids=['1']\n[filter.exclude]\nmin_runtime_ms=50",
+            vec!["3"],
+        ),
         ("[filter.include]\nsql = ['absent']", vec![]),
         (
             "[filter.include]\nsql = ['absent']\nexec_ids = [2]",
@@ -485,8 +489,11 @@ fn test_two_group_transaction_filters_across_files() {
     ];
     for (source, expected) in cases {
         let cfg: Config = toml::from_str(source).unwrap();
-        let merged = super::prepare::merge_trxid_prescan(&cfg, &files);
-        let pipeline = build_pipeline(merged.as_ref().unwrap_or(&cfg), merged.is_some());
+        let pipeline = super::prepare::prepare_pipeline(
+            cfg.filter.as_ref(),
+            &files,
+            crate::domain::time_range::TimeRange::default(),
+        );
         let mut actual = Vec::new();
         for path in &files {
             for record in crate::input::open_log_file(path).unwrap() {
@@ -526,7 +533,7 @@ fn csv_and_parquet_share_file_progress_and_single_output() {
         let output_stats = run_sequential(
             &cfg,
             &Pipeline::default(),
-            &files,
+            files,
             &console,
             &Arc::new(AtomicBool::new(false)),
         )
@@ -605,7 +612,7 @@ fn interruption_is_observed_while_every_record_is_filtered() {
         pb: None,
     };
     let result =
-        super::sequential::run_sequential(&cfg, &pipeline, &[file], &console, &interrupted)
+        super::sequential::run_sequential(&cfg, &pipeline, vec![file], &console, &interrupted)
             .unwrap();
     assert_eq!(result.stats.records_exported, 0);
     assert!(result.stats.filtered_out > 0 && result.stats.filtered_out < records as u64);
@@ -633,7 +640,7 @@ fn missing_file_is_reported_and_later_inputs_still_export() {
     let output = super::sequential::run_sequential(
         &cfg,
         &crate::pipeline::Pipeline::new(),
-        &[missing.clone(), good.clone()],
+        vec![missing.clone(), good.clone()],
         &console,
         &AtomicBool::new(false),
     )
@@ -674,6 +681,73 @@ fn non_utf8_filename_survives_prescan_and_export() {
 }
 
 #[test]
+fn records_without_transaction_ids_use_individual_conditions_and_the_cli_time_window() {
+    use crate::domain::time_range::TimeRange;
+    use crate::model::LogRecord;
+
+    let cfg: Config =
+        toml::from_str("[filter.include]\nsql = ['keep']\n[filter.exclude]\nsql = ['drop']")
+            .unwrap();
+    let range = TimeRange {
+        from: Some("2025-01-15".into()),
+        to: None,
+    };
+    let pipeline = super::prepare::prepare_pipeline(cfg.filter.as_ref(), &[], range);
+    for (ts, sql, expected) in [
+        ("2025-01-14", "keep", false),
+        ("2025-01-15", "keep", true),
+        ("2025-01-15", "other", false),
+        ("2025-01-15", "keep drop", false),
+    ] {
+        let record = LogRecord {
+            ts: ts.into(),
+            trxid: String::new(),
+            sql: sql.into(),
+            ..LogRecord::default()
+        };
+        assert_eq!(pipeline.run_with_meta(&record), expected, "{ts} {sql}");
+    }
+}
+
+#[test]
+fn multiple_files_keep_separate_progress_and_ordered_error_details() {
+    use crate::error::ErrorKind;
+    use crate::pipeline::Pipeline;
+
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["a.log", "b.log", "c.log"].map(|name| dir.path().join(name));
+    for (i, path) in files.iter().enumerate() {
+        let prefix = if i == 1 { "" } else { "broken record\n" };
+        std::fs::write(path, format!("{prefix}{}", SELECT_RECORD.repeat(i + 1))).unwrap();
+    }
+    let cfg = csv_config(dir.path(), "[error]\nfile = 'unused.log'");
+    let console = super::progress::Console {
+        quiet: true,
+        verbose: false,
+        pb: None,
+    };
+    let result = super::sequential::run_sequential(
+        &cfg,
+        &Pipeline::new(),
+        files.to_vec(),
+        &console,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        result.files,
+        files.into_iter().zip(1..=3).collect::<Vec<_>>()
+    );
+    let stats = result.stats;
+    assert_eq!(stats.records_exported, 6);
+    assert_eq!(stats.total_errors, 2);
+    assert_eq!(stats.count(ErrorKind::ParseFailed), 2);
+    assert_eq!(stats.parse_error_records.len(), 2);
+    assert!(stats.parse_error_records[0].raw_truncated.contains("a.log"));
+    assert!(stats.parse_error_records[1].raw_truncated.contains("c.log"));
+}
+
+#[test]
 fn spooling_retries_transient_errors_but_propagates_failures_and_cancellation() {
     use std::io::{self, Read};
     struct Reader(bool);
@@ -711,7 +785,7 @@ fn progress_and_error_summary_preserve_details_and_truncation() {
         verbose: true,
         pb: Some(&bar),
     };
-    let file = FileProgress::start(&console, &path, 1, 1);
+    let file = FileProgress::start(&console, &path, 1, 1, &crate::error::ErrorStats::default());
     file.update_speed(0);
     assert!(bar.message().contains("0 rec/s"));
     file.update_speed(usize::MAX);
@@ -786,21 +860,28 @@ fn progress_and_error_summary_preserve_details_and_truncation() {
     assert!(write_error_log(&cfg, &stats).is_none());
 }
 
+fn matched_ids(cfg: &Config, files: &[std::path::PathBuf]) -> std::collections::HashSet<String> {
+    let filters = crate::pipeline::filters::transaction::TransactionFilters::new(
+        cfg.filter.as_ref().unwrap(),
+    );
+    super::prepare::scan_transactions(files, &filters).finish(None)
+}
+
 #[test]
 fn output_checks_propagate_bad_paths_and_prescan_skips_missing_files() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gone.log");
-    super::prepare::check_output_identity(&Config::default(), &[]).unwrap();
+    crate::input::check_output_identity(&Config::default(), &[]).unwrap();
     let mut cfg = csv_config(dir.path(), "[filter.include]\nmin_runtime_ms=1");
-    let merged = super::prepare::merge_trxid_prescan(&cfg, std::slice::from_ref(&path)).unwrap();
-    assert!(merged.filter.unwrap().include.trxids.unwrap().is_empty());
+    let merged = matched_ids(&cfg, std::slice::from_ref(&path));
+    assert!(merged.is_empty());
     cfg.exporter.csv.as_mut().unwrap().file = dir.path().display().to_string();
-    super::prepare::check_output_identity(&cfg, &[]).unwrap();
+    crate::input::check_output_identity(&cfg, &[]).unwrap();
     // Windows can report a child of a regular file as NotFound. An interior
     // NUL makes the metadata query fail on both Windows and Unix.
     cfg.exporter.csv.as_mut().unwrap().file = "invalid\0output.csv".into();
     assert!(matches!(
-        super::prepare::check_output_identity(&cfg, &[]),
+        crate::input::check_output_identity(&cfg, &[]),
         Err(crate::error::Error::Io(_))
     ));
 }
@@ -808,18 +889,26 @@ fn output_checks_propagate_bad_paths_and_prescan_skips_missing_files() {
 #[test]
 fn fatal_export_failure_takes_priority_over_finalization() {
     use super::sequential::{RunOutput, finish_export};
-    use crate::error::{Error, ErrorStats, ExportError};
+    use crate::error::{Error, ExportError};
     let path = std::path::Path::new("data.log");
     let console = super::progress::Console {
         quiet: true,
         verbose: false,
         pb: None,
     };
-    let file = super::progress::FileProgress::start(&console, path, 1, 1);
+    let file = super::progress::FileProgress::start(
+        &console,
+        path,
+        1,
+        1,
+        &crate::error::ErrorStats::default(),
+    );
     let mut calls = 0;
-    let stats = super::record::RecordWriter::process_records(
+    let mut stats = crate::error::ErrorStats::default();
+    super::record::RecordWriter::process_records(
         &file,
         &AtomicBool::new(false),
+        &mut stats,
         (0..2).map(|_| Ok(crate::model::LogRecord::default())),
         false,
         |_, _| {
@@ -835,9 +924,9 @@ fn fatal_export_failure_takes_priority_over_finalization() {
     assert!(matches!(first, Err(Error::Interrupted)));
     let mut run = RunOutput {
         files: vec![],
-        stats: ErrorStats::default(),
+        stats,
     };
-    let result = run.add_file(path, stats).map(|()| run);
+    let result = run.add_file(path.to_owned(), 0).map(|()| run);
     let err = finish_export(result, Err(Error::Interrupted))
         .err()
         .unwrap();
@@ -862,8 +951,9 @@ fn recoverable_write_errors_are_counted_per_record() {
         verbose: false,
         pb: None,
     };
-    let file = FileProgress::start(&console, &path, 1, 1);
-    let stats = writer.write_file(&file, &AtomicBool::new(false));
+    let file = FileProgress::start(&console, &path, 1, 1, &crate::error::ErrorStats::default());
+    let mut stats = crate::error::ErrorStats::default();
+    writer.write_file(&file, &AtomicBool::new(false), &mut stats);
     assert_eq!(stats.export_errors, 2);
     assert_eq!(stats.records_exported, 0);
     assert!(!stats.has_fatal());
@@ -903,8 +993,8 @@ fn terminal_input_and_missing_sources_are_not_silently_exported() {
     assert!(super::prepare::resolve_input_files(&cfg, vec![], None, &flag).is_err());
     let missing = dir.path().join("missing.log");
     let files = std::slice::from_ref(&missing);
-    let merged = super::prepare::merge_trxid_prescan(&cfg, files).unwrap();
-    assert!(merged.filter.unwrap().include.trxids.unwrap().is_empty());
+    let merged = matched_ids(&cfg, files);
+    assert!(merged.is_empty());
     let mut errors = crate::error::ErrorStats::default();
     assert_eq!(
         crate::scanner::scan_files(
@@ -918,7 +1008,7 @@ fn terminal_input_and_missing_sources_are_not_silently_exported() {
     let output = super::sequential::run_sequential(
         &cfg,
         &crate::pipeline::Pipeline::new(),
-        files,
+        files.to_vec(),
         &super::progress::Console {
             quiet: true,
             verbose: false,
@@ -933,24 +1023,21 @@ fn terminal_input_and_missing_sources_are_not_silently_exported() {
         file: Some(dir.path().join("app.log").display().to_string()),
         ..Default::default()
     });
-    super::prepare::check_logging_identity(&cfg, files, true).unwrap();
+    crate::input::check_logging_identity(&cfg, files, true).unwrap();
     cfg.exporter.csv = csv_config(dir.path(), "").exporter.csv;
     cfg.error = Some(crate::config::ErrorLogConfig {
         file: dir.path().join("errors.log").display().to_string(),
     });
-    super::prepare::check_logging_identity(&cfg, &[], true).unwrap();
-    super::prepare::check_logging_identity(&cfg, files, false).unwrap();
+    crate::input::check_logging_identity(&cfg, &[], true).unwrap();
+    crate::input::check_logging_identity(&cfg, files, false).unwrap();
     let source = dir.path().join("source.log");
     std::fs::write(&source, format!("bad line\n{SELECT_RECORD}")).unwrap();
     let output = dir.path().join("out.csv");
     std::fs::write(&output, "keep").unwrap();
-    super::prepare::check_output_identity(&cfg, std::slice::from_ref(&source)).unwrap();
-    assert!(super::prepare::check_output_identity(&cfg, &[output]).is_err());
-    let merged = super::prepare::merge_trxid_prescan(&cfg, &[source]).unwrap();
-    assert_eq!(
-        merged.filter.unwrap().include.trxids.unwrap(),
-        std::collections::HashSet::from(["1".to_owned()])
-    );
+    crate::input::check_output_identity(&cfg, std::slice::from_ref(&source)).unwrap();
+    assert!(crate::input::check_output_identity(&cfg, &[output]).is_err());
+    let merged = matched_ids(&cfg, &[source]);
+    assert_eq!(merged, std::collections::HashSet::from(["1".to_owned()]));
 }
 
 #[test]
@@ -990,8 +1077,13 @@ fn record_loop_distinguishes_recovery_cancellation_and_fatal_errors() {
         verbose: false,
         pb: None,
     };
-    let file =
-        super::progress::FileProgress::start(&console, std::path::Path::new("data.log"), 1, 1);
+    let file = super::progress::FileProgress::start(
+        &console,
+        std::path::Path::new("data.log"),
+        1,
+        1,
+        &crate::error::ErrorStats::default(),
+    );
     for (fatal, cancel, expected) in [(true, false, 1), (false, true, 1023), (false, false, 1024)] {
         let records = (0..1025).map(|i| {
             if i == 0 {
@@ -1003,9 +1095,11 @@ fn record_loop_distinguishes_recovery_cancellation_and_fatal_errors() {
             }
         });
         let mut calls = 0;
-        let stats = super::record::RecordWriter::process_records(
+        let mut stats = crate::error::ErrorStats::default();
+        super::record::RecordWriter::process_records(
             &file,
             &AtomicBool::new(cancel),
+            &mut stats,
             records,
             true,
             |_, _| {

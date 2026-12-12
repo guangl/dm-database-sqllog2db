@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::template::CONFIG_TEMPLATE_CSV;
 use crate::error::ConfigError;
 
 #[test]
@@ -15,7 +14,7 @@ fn test_wizard_all_defaults() {
         Some("outputs/sqllog.parquet")
     );
     assert!(answers.csv_file.is_none());
-    assert!(apply_wizard_answers_to_template(&answers).contains("outputs/sqllog.parquet"));
+    assert!(answers.render().contains("outputs/sqllog.parquet"));
 }
 
 #[test]
@@ -72,9 +71,10 @@ fn test_apply_csv_default() {
         parquet_file: None,
         csv_file: Some("outputs/sqllog.csv".to_owned()),
     };
-    let output = apply_wizard_answers_to_template(&answers);
+    let output = answers.render();
     assert_eq!(
-        output, CONFIG_TEMPLATE_CSV,
+        output,
+        template::csv(DEFAULT_INPUT, CsvExporterConfig::DEFAULT_FILE),
         "default CSV path should produce identical output to template"
     );
 }
@@ -87,7 +87,7 @@ fn test_apply_csv_custom() {
         parquet_file: None,
         csv_file: Some("out/r.csv".to_owned()),
     };
-    let output = apply_wizard_answers_to_template(&answers);
+    let output = answers.render();
     assert!(
         output.contains(r#"inputs = ["my/dir"]"#),
         "custom inputs should appear in output"
@@ -114,7 +114,7 @@ fn test_apply_does_not_corrupt_logging_file() {
         parquet_file: None,
         csv_file: Some("outputs/sqllog.csv".to_owned()),
     };
-    let output_csv = apply_wizard_answers_to_template(&answers_csv);
+    let output_csv = answers_csv.render();
     assert!(
         output_csv.contains(r#"file = "logs/sqllog2db.log""#),
         "logging.file must not be corrupted in CSV mode"
@@ -129,7 +129,7 @@ fn test_apply_output_parses_as_config_csv() {
         parquet_file: None,
         csv_file: Some("outputs/sqllog.csv".to_owned()),
     };
-    let content = apply_wizard_answers_to_template(&answers);
+    let content = answers.render();
     let cfg: crate::config::Config =
         toml::from_str(&content).expect("CSV output should parse as valid TOML Config");
     cfg.validate()
@@ -142,6 +142,23 @@ fn wizard_rejects_removed_exporter() {
     let mut writer = Vec::new();
     let error = run_wizard(&mut reader, &mut writer).unwrap_err();
     assert!(error.to_string().contains("must be 'parquet' or 'csv'"));
-    assert!(!build_parquet_template().contains("sqlite"));
-    assert!(!CONFIG_TEMPLATE_CSV.contains("sqlite"));
+    assert!(
+        !template::parquet(DEFAULT_INPUT, ParquetExporterConfig::DEFAULT_FILE).contains("sqlite")
+    );
+    assert!(!template::csv(DEFAULT_INPUT, CsvExporterConfig::DEFAULT_FILE).contains("sqlite"));
+}
+
+#[test]
+fn wizard_renders_each_path_only_in_its_own_setting() {
+    for format in ["csv", "parquet"] {
+        let answers = format!("C:\\中文\\\"quoted\"\n{format}\nD:\\导出\\result.{format}\n");
+        let wizard = run_wizard(&mut answers.as_bytes(), &mut Vec::new()).unwrap();
+        let config: crate::config::Config = toml::from_str(&wizard.render()).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.sqllog.inputs, ["C:/中文/\"quoted\""]);
+        assert_eq!(
+            config.exporter.output_file().unwrap(),
+            format!("D:/导出/result.{format}")
+        );
+    }
 }

@@ -1,6 +1,12 @@
 use super::Config;
 use crate::error::{ConfigError, Error, Result};
 
+#[derive(Clone, Copy)]
+enum Scope {
+    Export,
+    Stats,
+}
+
 impl Config {
     /// 校验整份配置（logging、exporter、sqllog、stats、output 各节）。
     ///
@@ -8,16 +14,7 @@ impl Config {
     ///
     /// 任一子配置节校验失败时返回该节的错误。
     pub fn validate(&self) -> Result<()> {
-        if let Some(logging) = &self.logging {
-            logging.validate()?;
-        }
-        self.exporter.validate()?;
-        self.sqllog.validate()?;
-        self.validate_output_fields()?;
-        self.validate_filter_time_range()?;
-        self.validate_stats_time_fields()?;
-        self.validate_error_log()?;
-        Ok(())
+        self.validate_sections(Scope::Export)
     }
 
     /// 校验统计命令实际使用的配置，不要求配置任何导出器。
@@ -26,13 +23,23 @@ impl Config {
     ///
     /// logging、sqllog、stats 或 error 配置无效时返回错误。
     pub fn validate_for_stats(&self) -> Result<()> {
+        self.validate_sections(Scope::Stats)
+    }
+
+    fn validate_sections(&self, scope: Scope) -> Result<()> {
         if let Some(logging) = &self.logging {
             logging.validate()?;
         }
+        if matches!(scope, Scope::Export) {
+            self.exporter.validate()?;
+        }
         self.sqllog.validate()?;
-        self.validate_stats_time_fields()?;
-        self.validate_error_log()?;
-        Ok(())
+        if matches!(scope, Scope::Export) {
+            self.validate_output_fields()?;
+            self.validate_filter_time_range()?;
+        }
+        crate::stats::config::validate_stats_time_range(&self.stats)?;
+        self.validate_error_log()
     }
 
     pub(crate) fn validate_filter_time_range(&self) -> Result<()> {
@@ -60,10 +67,6 @@ impl Config {
         Ok(())
     }
 
-    fn validate_stats_time_fields(&self) -> Result<()> {
-        crate::stats::config::validate_stats_time_range(&self.stats)
-    }
-
     pub(crate) fn validate_output_fields(&self) -> Result<()> {
         if let Some(output) = &self.output
             && let Some(names) = &output.fields
@@ -85,7 +88,7 @@ impl Config {
                 && !output.ordered_fields().iter().any(|field| {
                     (*field != crate::pipeline::OutputField::NormalizedSql
                         || self.replace_parameters.is_some())
-                        && (metrics || !field.is_metric())
+                        && (metrics || field.kind() != crate::pipeline::FieldKind::Metric)
                 })
             {
                 return Err(ConfigError::InvalidValue {

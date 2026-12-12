@@ -15,7 +15,7 @@ pub(super) struct RunOutput {
 pub(super) fn run_sequential(
     cfg: &Config,
     pipeline: &Pipeline,
-    log_files: &[PathBuf],
+    log_files: Vec<PathBuf>,
     console: &Console<'_>,
     interrupted: &AtomicBool,
 ) -> Result<RunOutput> {
@@ -50,7 +50,7 @@ pub(super) fn finish_export(result: Result<RunOutput>, finalized: Result<()>) ->
 
 fn run_file_loop(
     mut writer: RecordWriter<'_>,
-    log_files: &[PathBuf],
+    log_files: Vec<PathBuf>,
     console: &Console<'_>,
     interrupted: &AtomicBool,
 ) -> Result<RunOutput> {
@@ -58,25 +58,25 @@ fn run_file_loop(
         files: Vec::with_capacity(log_files.len()),
         stats: ErrorStats::default(),
     };
-    for (index, path) in log_files.iter().enumerate() {
+    let total = log_files.len();
+    for (index, path) in log_files.into_iter().enumerate() {
         if interrupted.load(Ordering::Acquire) {
             break;
         }
-        let file = FileProgress::start(console, path, index + 1, log_files.len());
-        let stats = writer.write_file(&file, interrupted);
-        file.finish(&stats);
-        output.add_file(path, stats)?;
+        let file = FileProgress::start(console, &path, index + 1, total, &output.stats);
+        writer.write_file(&file, interrupted, &mut output.stats);
+        let records = file.finish(&output.stats);
+        output.add_file(path, records)?;
     }
     Ok(output)
 }
 
 impl RunOutput {
-    pub(super) fn add_file(&mut self, path: &std::path::Path, stats: ErrorStats) -> Result<()> {
-        if let Some(reason) = stats.fatal_error {
+    pub(super) fn add_file(&mut self, path: PathBuf, records: usize) -> Result<()> {
+        if let Some(reason) = self.stats.fatal_error.take() {
             return Err(ExportError::Fatal { reason }.into());
         }
-        self.files.push((path.to_owned(), stats.records_exported));
-        self.stats.merge(&stats);
+        self.files.push((path, records));
         Ok(())
     }
 }

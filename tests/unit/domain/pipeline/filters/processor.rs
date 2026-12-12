@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Config;
 use crate::model::LogRecord;
 use crate::pipeline::filters::types::{ExcludeFilters, FiltersFeature, IncludeFilters};
 
@@ -37,15 +38,15 @@ fn transaction_conditions_apply_per_record_without_prescan() {
     "#,
     )
     .unwrap();
-    let pipeline = build_pipeline(&cfg, false);
-    assert!(!pipeline.is_empty());
+    let pipeline = FilterProcessor::from_feature(cfg.filter.as_ref().unwrap());
+    assert!(pipeline.transaction_filters().is_some());
     let mut record = make_record("U", "127.0.0.1", "1", Some("SEL"));
-    assert!(pipeline.run_with_meta(&record));
+    assert!(pipeline.process(&record));
     record.sql = "DROP TABLE t".into();
-    assert!(!pipeline.run_with_meta(&record));
+    assert!(!pipeline.process(&record));
     record.sql = "SELECT 1".into();
     record.exectime = 1.0;
-    assert!(!pipeline.run_with_meta(&record));
+    assert!(!pipeline.process(&record));
 }
 
 #[test]
@@ -61,7 +62,7 @@ fn execution_ids_are_alternatives_to_other_transaction_conditions() {
         "#,
     )
     .unwrap();
-    let pipeline = build_pipeline(&cfg, false);
+    let pipeline = FilterProcessor::from_feature(cfg.filter.as_ref().unwrap());
     let mut record = make_record("U", "127.0.0.1", "1", None);
     for (id, runtime, sql, expected) in [
         (56, 1.0, "SELECT 1", true),
@@ -74,7 +75,7 @@ fn execution_ids_are_alternatives_to_other_transaction_conditions() {
         record.exec_id = id;
         record.exectime = runtime;
         record.sql = sql.into();
-        assert_eq!(pipeline.run_with_meta(&record), expected, "id={id}");
+        assert_eq!(pipeline.process(&record), expected, "id={id}");
     }
 }
 
@@ -289,7 +290,7 @@ fn test_debug_format() {
 #[test]
 fn test_empty_trxid_sentinel_rejects_all_records() {
     use crate::pipeline::filters::serde_helpers::TrxidSet;
-    // 模拟 merge_found_trxids 运行后 trxids 被初始化为空集合（预扫描无命中）
+    // 模拟 apply_prescan 运行后 trxids 被初始化为空集合（预扫描无命中）
     let empty_trxids: TrxidSet = TrxidSet::default();
     let include = IncludeFilters {
         trxids: Some(empty_trxids),
@@ -353,9 +354,7 @@ fn excluded_threads_match_through_the_processor_trait() {
     let f: FiltersFeature = toml::from_str("[exclude]\nthreads=['t']\nsql=['secret']").unwrap();
     let filter = FilterProcessor::from_feature(&f);
     assert!(!filter.process(&make_record("user", "127.0.0.1", "trx", None)));
-    let rules = super::super::transaction::TransactionFilters::new(&f);
-    let description = format!("{rules:?}");
-    assert!(description.contains("exclude_count: 1") && !description.contains("secret"));
+    assert!(!format!("{filter:?}").contains("secret"));
     assert_eq!(
         crate::pipeline::FieldMask::default(),
         crate::pipeline::FieldMask::ALL
@@ -368,10 +367,9 @@ fn every_metadata_list_activates_the_filter_independently() {
         for group in ["include", "exclude"] {
             let cfg: Config =
                 toml::from_str(&format!("[filter.{group}]\n{field}=['absent']")).unwrap();
-            let pipeline = build_pipeline(&cfg, false);
-            assert!(!pipeline.is_empty());
+            let pipeline = FilterProcessor::compile(cfg.filter.as_ref().unwrap()).unwrap();
             assert_eq!(
-                pipeline.run_with_meta(&make_record("user", "ip", "trx", None)),
+                pipeline.process(&make_record("user", "ip", "trx", None)),
                 group == "exclude"
             );
         }

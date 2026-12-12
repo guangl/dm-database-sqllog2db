@@ -136,3 +136,12 @@ fn glob_reports_unreadable_subdirectory_and_continues() {
         );
     }
 }
+
+#[test]
+fn missing_command_shows_help_without_writing_a_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = invoke(dir.path(), &[]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Usage: sqllog2db"));
+    assert!(!dir.path().join("config.toml").exists());
+}

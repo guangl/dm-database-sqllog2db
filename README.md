@@ -49,18 +49,16 @@ sqllog2db run ./sqllogs -o result.csv
 
 ### 过滤与字段控制
 
-- **记录级包含过滤器**（AND 语义）：每条记录必须匹配每个配置的字段才能通过。支持用户名、IP、会话、线程、语句类型（INS/UPD/DEL/SEL/ORA 等，匹配日志方括号标签，取不带方括号的值如 `SEL`）、应用名称、标签以及通过 `start_ts`/`end_ts` 设定的时间戳范围。语句类型统一使用 `tags`。
-- **记录级排除过滤器**（OR 否决）：任意单次匹配立即丢弃记录，不继续评估剩余的排除字段。字段集与包含过滤器相同。包含和排除叠加：包含缩小候选集，排除剔除例外项。
-- **事务级指标过滤器**：匹配 `exec_id`、最小执行时长（`min_runtime_ms`）或最小行数（`min_row_count`）。当事务中某条语句匹配时，整个事务被保留。需要两遍预扫描以检测事务边界。
-- **事务级 SQL 内容过滤器**：应用于 SQL 文本内容的字符串模式（`includes` 和 `excludes`）。两遍设计：预扫描收集匹配的事务 ID，主遍将事务集过滤器与记录级过滤器一起应用。
+- **逐条过滤**支持用户名、IP、会话、线程、应用和语句标签。标签直接填写 `SEL`、`INS` 等方括号内的值。同一字段内可任选一个值，多个包含字段必须同时匹配，命中任一排除字段即丢弃。时间范围由 `[filter.include]` 中的 `start_ts` 和 `end_ts` 指定。
+- **整笔事务过滤**支持 SQL 子串 `sql`、执行 ID 集合 `exec_ids`、最小执行时长 `min_runtime_ms` 和最小行数 `min_row_count`。同一组内任一条件命中就选中该事务。跨文件的排除优先于包含及显式指定的 `trxids`。
 - 在 `[output].fields` 中按所需顺序列出导出字段，CSV 和 Parquet 都按这个顺序写出所选列。
 
 ### 配置与性能
 
 - **两组过滤配置**：`[filter.include]` 保留、`[filter.exclude]` 排除，SQL 和指标直接放入对应组，配置后自动生效。旧字段和未知字段在加载时直接报错，迁移方法见配置参考。
-- **零开销快速路径**：当管道为空（无过滤器、无 replace_parameters）时，热循环通过单个 `pipeline.is_empty()` 检查跳过所有功能门控。快速路径中无虚函数调用、无逐记录的条件分支。
+- 空管道跳过过滤器调用。只有启用参数替换且导出字段包含 `normalized_sql` 时才维护参数缓存。
 - **统一过滤管道**：元数据使用精确匹配，SQL 使用字面量子串匹配。SQL 与指标共用 `TransactionFilters`，预扫描分别收集保留和排除的事务 ID，正式扫描按集合过滤。
-- **单线程流式处理**：无论数据量大小，性能可预测。Parquet 批次同时受行数和约 64 MiB 字节预算限制。Release 配置：`opt-level=3`、LTO fat、codegen-units=1、panic=abort、strip=symbols。
+- 普通文件支持有界预读，所有记录按输入顺序交给同一个写入器。Parquet 批次同时受行数和约 64 MiB 字节预算限制。Release 配置：`opt-level=3`、LTO fat、codegen-units=1、panic=abort、strip=symbols。
 - **基准测试结果**：~520 万条记录/秒 CSV（criterion，合成 50k 记录数据集，Apple M 系列芯片），~155 万条记录/秒（真实 1.1 GB 文件，约 300 万条记录，NVMe SSD）。
 - **简洁的 CLI**：`init`（生成配置）、`validate`（校验）、`run`（执行导出）、`stats`（统计分析）四个命令。
 
@@ -119,17 +117,11 @@ graph LR
 
 项目目录与阅读顺序见[架构说明](docs/architecture.md)。所有测试位于 `tests/`，文档站与说明统一位于 `docs/`。
 
-- **`application/engine/mod.rs`**：主编排——加载配置、构建管道、预扫描事务过滤器、逐个文件流式处理记录。
-- **`cli/stats.rs`**：`stats` 子命令入口，委托给 `src/stats/` 完成聚合与终端展示。
-- **`stats/mod.rs`**：`run_stats` 流式扫描 → `StatsAccumulator` → 在终端列出 SQL 模式的调用次数和 P95 耗时排行。
-- **`infrastructure/output/mod.rs`**：`Exporter` trait 和 `ExporterManager` 工厂。每次运行只有一个导出器处于活动状态。
-- **`domain/model.rs`**：与解析器无关的 `LogRecord` 领域模型，作为处理链唯一的记录类型。
-- **`infrastructure/input/mod.rs`**：识别输入格式、编排有界预取，并把记录交给 feature-gated 适配器。
-- **`infrastructure/input/resolver.rs`**：展开文件、目录和 glob 输入，保持路径发现与具体日志格式无关。
-- **`infrastructure/input/adapters/sql_log.rs`、`infrastructure/input/adapters/driver_log.rs`**：分别封装 SQL 日志和驱动日志依赖；新增解析器在这里扩展。
-- **`domain/pipeline/mod.rs`**：`LogProcessor` trait 和 `Pipeline`。`pipeline.is_empty()` 启用零开销快速路径。
-- **`domain/pipeline/filters/mod.rs`**：两遍过滤器设计。`TransactionFilters` 统一匹配 include/exclude 的 SQL 与指标条件，预扫描汇总事务 ID 后应用排除。
-- **`config/mod.rs`**：所有配置结构体，支持 serde 反序列化、嵌套子表支持和 `validate()` 校验。
+- `cli/` 负责命令分派、配置覆盖和退出码。`config/` 负责 TOML 模板、解析和校验。
+- `application/engine/` 准备导出计划，按文件顺序执行过滤和写入，汇总进度与错误。
+- `domain/model.rs` 定义统一的 `LogRecord`。`domain/pipeline/` 定义过滤器、参数绑定和导出字段。
+- `infrastructure/input/` 展开输入路径、识别格式并按需预读。`infrastructure/output/` 根据同一份字段定义写出 CSV 或 Parquet。
+- `stats/runner.rs` 扫描日志，`stats/aggregate.rs` 计算各 SQL 模式的调用次数、P95 和累计耗时，`stats/report.rs` 格式化排行结果。
 
 ## 安装
 

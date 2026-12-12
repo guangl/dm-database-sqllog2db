@@ -191,6 +191,30 @@ fn test_validate_accepts_none_stats_time() {
 }
 
 #[test]
+fn stats_skips_invalid_output_options_but_still_checks_shared_settings() {
+    let mut cfg = default_config();
+    cfg.exporter.csv.as_mut().unwrap().file.clear();
+    cfg.output = Some(OutputConfig {
+        fields: Some(vec!["unknown".into()]),
+    });
+    assert!(cfg.validate_for_stats().is_ok());
+    assert!(
+        cfg.validate()
+            .unwrap_err()
+            .to_string()
+            .contains("exporter.csv.file")
+    );
+    let logging = cfg.logging.as_mut().unwrap();
+    "OFF".clone_into(&mut logging.level);
+    for result in [cfg.validate(), cfg.validate_for_stats()] {
+        assert!(matches!(
+            result,
+            Err(Error::Config(ConfigError::InvalidLogLevel { .. }))
+        ));
+    }
+}
+
+#[test]
 fn invalid_destinations_and_malformed_time_components_are_rejected() {
     let mut cfg = default_config();
     cfg.error = Some(crate::config::ErrorLogConfig { file: " ".into() });

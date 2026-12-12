@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::error::{Error, ParserError, Result};
 use crate::infrastructure::io_diagnostic;
 use log::{debug, info, warn};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 /// Resolve the parent without following a final symlink or requiring the file to exist.
@@ -63,6 +64,100 @@ pub(crate) fn configured_files(cfg: &Config) -> Result<Vec<PathBuf>> {
         files.add(input)?;
     }
     Ok(files.finish(cfg))
+}
+
+pub(crate) fn check_logging_identity(
+    cfg: &Config,
+    inputs: &[PathBuf],
+    exporting: bool,
+) -> Result<()> {
+    let Some(file) = cfg.logging.as_ref().and_then(|log| log.file.as_deref()) else {
+        return Ok(());
+    };
+    let path = Path::new(file);
+    check_inputs(path, "logging.file", inputs)?;
+    if exporting {
+        if inputs.is_empty() && cfg!(unix) && !std::io::stdin().is_terminal() {
+            check_inputs(path, "logging.file", &[PathBuf::from("/dev/stdin")])?;
+        }
+        if let Some(output) = cfg.exporter.output_file() {
+            check_destination("logging.file", path, Path::new(output))?;
+        }
+        if let Some(error) = &cfg.error {
+            check_destination("logging.file", path, Path::new(&error.file))?;
+        }
+    }
+    Ok(())
+}
+
+/// Reject output aliases before opening a truncating or appending writer.
+pub(crate) fn check_output_identity(cfg: &Config, inputs: &[PathBuf]) -> Result<()> {
+    let Some(output) = cfg.exporter.output_file().map(Path::new) else {
+        return Ok(());
+    };
+    check_logging_identity(cfg, inputs, true)?;
+    check_inputs(output, "exporter.file", inputs)?;
+    if let Some(error) = &cfg.error {
+        let path = Path::new(&error.file);
+        check_inputs(path, "error.file", inputs)?;
+        check_destination("error.file", path, output)?;
+    }
+    Ok(())
+}
+
+// Compare future destinations via their parents too, e.g. out.csv and ./out.csv.
+pub(crate) fn check_destination(field: &str, path: &Path, output: &Path) -> Result<()> {
+    if path == output
+        || destination(path).is_some_and(|p| Some(p) == destination(output))
+        || (path.try_exists()? && find_alias(output, std::slice::from_ref(&path))?.is_some())
+    {
+        return Err(crate::error::ConfigError::InvalidValue {
+            field: field.into(),
+            value: path.display().to_string(),
+            reason: format!("log destination conflicts with file '{}'", output.display()),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn check_inputs(output: &Path, field: &str, inputs: &[PathBuf]) -> Result<()> {
+    if let Some(input) = find_alias(output, inputs)? {
+        return Err(crate::error::ConfigError::InvalidValue {
+            field: field.into(),
+            value: output.display().to_string(),
+            reason: format!("output refers to input file '{}'", input.display()),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn find_alias<'a, P: AsRef<Path>>(output: &Path, inputs: &'a [P]) -> Result<Option<&'a Path>> {
+    let metadata = match std::fs::metadata(output) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    let same_as_output = |input: &Path| -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let other = input.metadata()?;
+        Ok(metadata.dev() == other.dev() && metadata.ino() == other.ino())
+    };
+    #[cfg(windows)]
+    let same_as_output = {
+        let _ = metadata;
+        let handle = same_file::Handle::from_path(output)?;
+        move |input: &Path| same_file::Handle::from_path(input).map(|other| other == handle)
+    };
+    for input in inputs {
+        if same_as_output(input.as_ref())? {
+            return Ok(Some(input.as_ref()));
+        }
+    }
+    Ok(None)
 }
 
 /// 展开单条 input（文件/目录/glob 模式）为日志文件列表

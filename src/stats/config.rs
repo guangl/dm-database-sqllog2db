@@ -1,4 +1,6 @@
-//! Stats 子命令配置：时间段过滤字段与时间格式验证工具函数。
+//! 统计范围、排行方式与报告选项。
+
+use crate::domain::time_range::TimeRange;
 
 /// Ranking metric for normalized SQL patterns in the stats report.
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
@@ -21,6 +23,45 @@ pub struct StatsConfig {
     pub to: Option<String>,
     #[serde(default)]
     pub top: Option<u32>,
+}
+
+impl StatsConfig {
+    /// Only copy bounds that were not supplied by the caller.
+    pub(crate) fn with_overrides(&self, top: Option<u32>, range: TimeRange) -> Self {
+        Self {
+            top: top.or(self.top),
+            from: range.from.or_else(|| self.from.clone()),
+            to: range.to.or_else(|| self.to.clone()),
+        }
+    }
+
+    pub(crate) fn top_n(&self) -> u32 {
+        self.top.unwrap_or(20)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReportOptions {
+    pub verbose: bool,
+    pub rank_by: RankBy,
+    pub min_calls: u64,
+}
+
+impl Default for ReportOptions {
+    fn default() -> Self {
+        Self {
+            verbose: false,
+            rank_by: RankBy::Count,
+            min_calls: 1,
+        }
+    }
+}
+
+impl ReportOptions {
+    /// The scan and the report must agree on whether to track individual executions.
+    pub(super) fn show_slow(self) -> bool {
+        self.verbose || matches!(self.rank_by, RankBy::TotalTime)
+    }
 }
 
 /// 验证 `StatsConfig` 的 from/to 字段格式；供 `Config::validate` 和 `run_stats` 共用（IN-02）。

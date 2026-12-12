@@ -232,10 +232,12 @@ fn total_time_rounds_after_summing_fractional_microseconds() {
 
 #[test]
 fn slow_heap_equality_uses_elapsed_time_only() {
-    let entry = |sql: &str| SlowSqlEntry {
-        sql_text: sql.into(),
-        elapsed_ms: 1.0,
-        timestamp: String::new(),
+    let entry = |sql: &str| RankedSlowSql {
+        row: SlowSqlRow {
+            sql_text: sql.into(),
+            elapsed_ms: 1.0,
+            timestamp: String::new(),
+        },
         source: None,
     };
     assert_eq!(entry("a"), entry("b"));
@@ -243,8 +245,8 @@ fn slow_heap_equality_uses_elapsed_time_only() {
 
 #[test]
 fn missing_duration_counts_calls_without_adding_a_timing_sample() {
-    let mut acc = StatsAccumulator::for_report(3, None, None, true);
+    let mut acc = StatsAccumulator::for_report(StatsConfig::default(), true);
     acc.update_from(&make_record("SELECT 1", 0.0, "2025-01-01"), None, None);
-    assert_eq!(acc.missing_timing, 1);
+    assert_eq!(acc.counts.missing_timing, 1);
     assert!(acc.slow_heap.is_empty());
 }

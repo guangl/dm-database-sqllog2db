@@ -117,6 +117,40 @@ fn test_strip_ip_prefix_colon_non_ffff() {
 }
 
 #[test]
+fn normalization_requires_both_parameter_replacement_and_a_projected_column() {
+    use crate::config::{Config, ExporterConfig};
+    use crate::pipeline::{NormalizeConfig, OutputConfig};
+
+    for csv in [true, false] {
+        let mut config = Config {
+            exporter: ExporterConfig {
+                csv: csv.then(Default::default),
+                parquet: (!csv).then(Default::default),
+            },
+            ..Config::default()
+        };
+        let exporter = ExporterManager::from_config(&config).unwrap();
+        assert_eq!(exporter.is_csv(), csv);
+        assert!(!exporter.includes_normalized_sql());
+
+        config.replace_parameters = Some(NormalizeConfig::default());
+        for (fields, expected) in [
+            (None, true),
+            (Some(vec![]), true),
+            (Some(vec!["sql".to_owned()]), false),
+            (
+                Some(vec!["normalized_sql".to_owned(), "sql".to_owned()]),
+                true,
+            ),
+        ] {
+            config.output = Some(OutputConfig { fields });
+            let exporter = ExporterManager::from_config(&config).unwrap();
+            assert_eq!(exporter.includes_normalized_sql(), expected);
+        }
+    }
+}
+
+#[test]
 fn minimum_exporter_inherits_the_default_forwarding_methods() {
     #[derive(Default)]
     struct Sink(usize);
@@ -154,4 +188,20 @@ fn flush_summary_includes_batch_size_only_when_flushed() {
             .contains("3 times (recent 17 entries)")
     );
     assert_eq!(ExportStats::default().flush_summary(), "");
+}
+
+#[test]
+fn projection_mask_distinguishes_normalized_sql_from_raw_sql() {
+    use crate::pipeline::FieldMask;
+    assert!(FieldMask::ALL.includes_normalized_sql());
+    assert!(
+        !FieldMask::from_names(&["sql".into()])
+            .unwrap()
+            .includes_normalized_sql()
+    );
+    assert!(
+        FieldMask::from_names(&["normalized_sql".into()])
+            .unwrap()
+            .includes_normalized_sql()
+    );
 }

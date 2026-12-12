@@ -1,12 +1,10 @@
 use super::fields::Projection;
-use super::{CsvExporter, ParquetExporter};
-use super::{ExportStats, Exporter};
+use super::{CsvExporter, ExportStats, Exporter, ParquetExporter};
 use crate::config::Config;
-use crate::error::{ConfigError, Error, Result};
+use crate::config::exporter::ActiveExporter;
+use crate::error::{ConfigError, Result};
 use crate::model::LogRecord;
 use log::info;
-
-use crate::config::exporter::ActiveExporter;
 
 /// Owns the selected backend and dispatches export operations directly.
 pub(crate) enum ExporterManager {
@@ -33,22 +31,29 @@ impl ExporterManager {
     pub(crate) fn from_config(config: &Config) -> Result<Self> {
         info!("Initializing exporter manager...");
 
+        let backend = config.exporter.active().ok_or(ConfigError::NoExporters)?;
         let projection =
             Projection::from_config(config.output.as_ref(), config.replace_parameters.is_some());
-        match config.exporter.active() {
-            Some(ActiveExporter::Parquet(cfg)) => {
+        Ok(match backend {
+            ActiveExporter::Parquet(cfg) => {
                 info!("Using Parquet exporter: {}", cfg.file);
-                let mut exporter = ParquetExporter::from_config(cfg);
-                exporter.projection = projection;
-                Ok(Self::Parquet(Box::new(exporter)))
+                Self::Parquet(Box::new(ParquetExporter::with_projection(cfg, projection)))
             }
-            Some(ActiveExporter::Csv(cfg)) => {
+            ActiveExporter::Csv(cfg) => {
                 info!("Using CSV exporter: {}", cfg.file);
-                let mut exporter = CsvExporter::from_config(cfg);
-                exporter.projection = projection;
-                Ok(Self::Csv(Box::new(exporter)))
+                Self::Csv(Box::new(CsvExporter::with_projection(cfg, projection)))
             }
-            None => Err(Error::Config(ConfigError::NoExporters)),
+        })
+    }
+
+    pub(crate) fn is_csv(&self) -> bool {
+        matches!(self, Self::Csv(_))
+    }
+
+    pub(crate) fn includes_normalized_sql(&self) -> bool {
+        match self {
+            Self::Csv(e) => e.projection.includes_normalized_sql,
+            Self::Parquet(e) => e.projection.includes_normalized_sql,
         }
     }
 

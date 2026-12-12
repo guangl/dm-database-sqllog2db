@@ -231,3 +231,42 @@ fn test_validate_time_str_rejects_apr_31() {
 fn test_validate_time_str_accepts_feb_29() {
     assert!(validate_time_str("2024-02-29").is_ok());
 }
+
+#[test]
+fn test_merge_stats_options_cli_top_priority() {
+    let cfg = StatsConfig {
+        top: Some(10),
+        from: Some("2024-01-01".into()),
+        to: Some("2024-01-30".into()),
+    };
+    let overrides = TimeRange {
+        from: Some("2024-01-10".into()),
+        to: None,
+    };
+    let resolved = cfg.with_overrides(Some(5), overrides);
+    assert_eq!(resolved.top_n(), 5);
+    assert_eq!(resolved.from.as_deref(), Some("2024-01-10"));
+    assert_eq!(resolved.to, cfg.to);
+    assert_eq!(cfg.from.as_deref(), Some("2024-01-01"));
+}
+
+#[test]
+fn test_merge_stats_options_config_top_fallback() {
+    let cfg = StatsConfig {
+        top: Some(10),
+        from: Some("2024-01-01".into()),
+        to: None,
+    };
+    let resolved = cfg.with_overrides(None, TimeRange::default());
+    assert_eq!(resolved.top_n(), 10);
+    assert_eq!(resolved.from, cfg.from);
+    assert_eq!(resolved.to, None);
+}
+
+#[test]
+fn test_merge_stats_options_default_fallback() {
+    let resolved = StatsConfig::default().with_overrides(None, TimeRange::default());
+    assert_eq!(resolved.top_n(), 20);
+    assert_eq!(resolved.from, None);
+    assert_eq!(resolved.to, None);
+}
