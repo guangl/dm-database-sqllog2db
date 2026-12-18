@@ -4,7 +4,7 @@ version = "4.0.0"
 edition = "2024"
 rust-version = "1.95"
 authors = ["guangl <guangl@example.com>"]
-description = "高性能 CLI 工具：流式解析达梦数据库 SQL 日志并导出到 Parquet 或 CSV"
+description = "高性能 CLI 工具：流式解析达梦数据库 SQL 日志并导出到 Parquet、CSV、DuckDB 或达梦"
 documentation = "https://guangl.github.io/dm-database-sqllog2db/"
 repository = "https://github.com/guangl/dm-database-sqllog2db"
 keywords = ["cli", "dm-database", "sqllog"]
@@ -42,6 +42,8 @@ name = "sqllog2db"
 path = "src/main.rs"
 
 [dependencies]
+duckdb = { version = "1.20001.0", features = ["bundled"] }
+dameng = { git = "https://github.com/guangl/rust-dameng", rev = "8f610d58c4881da5bab0c652fd17ad2efbeef10b" }
 tempfile = "3.27.0"
 dm-database-driver-log = { version = "0.1.1", default-features = false, optional = true }
 dm-database-parser-sqllog = { version = "3.0.0-dev.1", optional = true }

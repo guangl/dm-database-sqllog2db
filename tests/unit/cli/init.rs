@@ -54,7 +54,7 @@ fn test_wizard_writer_receives_prompts() {
         "prompt should contain 'SQL log 输入目录'"
     );
     assert!(
-        output.contains("导出格式 (parquet/csv)"),
+        output.contains("导出格式 (parquet/csv/duckdb/dameng)"),
         "prompt should contain all exporter choices"
     );
     assert!(
@@ -141,7 +141,11 @@ fn wizard_rejects_removed_exporter() {
     let mut reader = std::io::Cursor::new(b"\nsqlite\nsqlite\nsqlite\n");
     let mut writer = Vec::new();
     let error = run_wizard(&mut reader, &mut writer).unwrap_err();
-    assert!(error.to_string().contains("must be 'parquet' or 'csv'"));
+    assert!(
+        error
+            .to_string()
+            .contains("must be 'parquet', 'csv', 'duckdb' or 'dameng'")
+    );
     assert!(
         !template::parquet(DEFAULT_INPUT, ParquetExporterConfig::DEFAULT_FILE).contains("sqlite")
     );
@@ -161,4 +165,32 @@ fn wizard_renders_each_path_only_in_its_own_setting() {
             format!("D:/导出/result.{format}")
         );
     }
+}
+
+#[test]
+fn wizard_database_options_round_trip_without_passwords() {
+    use crate::config::database::DatabaseDriver;
+    for input in [
+        "\nduckdb\nlogs.duckdb\n",
+        "\ndameng\nlocalhost\n5238\nwriter\n",
+    ] {
+        let answers = run_wizard(&mut input.as_bytes(), &mut Vec::new()).unwrap();
+        let cfg: crate::config::Config = toml::from_str(&answers.render()).unwrap();
+        cfg.validate().unwrap();
+        match cfg.exporter.database.unwrap().driver {
+            DatabaseDriver::DuckDb { file } => assert_eq!(file, "logs.duckdb"),
+            DatabaseDriver::Dameng {
+                host,
+                port,
+                user,
+                password_env,
+            } => {
+                assert_eq!(
+                    (host.as_str(), port, user.as_str(), password_env.as_str()),
+                    ("localhost", 5238, "writer", "DM_PASS")
+                );
+            }
+        }
+    }
+    assert!(run_wizard(&mut "\ndameng\n\n0\n".as_bytes(), &mut Vec::new()).is_err());
 }

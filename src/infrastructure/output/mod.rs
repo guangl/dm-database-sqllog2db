@@ -3,6 +3,7 @@
 pub mod csv;
 pub mod parquet;
 
+mod database;
 mod fields;
 mod manager;
 

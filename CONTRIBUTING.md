@@ -14,6 +14,8 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 - **Git**：用于克隆仓库和版本控制。
 
+- **本地编译依赖**：DuckDB 随程序编译，需要 C++ 编译器。Linux 还需要为达梦驱动的 native-tls 安装 OpenSSL 开发包和 pkg-config。Cargo 从 Git 获取锁定版本的 guangl/rust-dameng。
+
 ### 克隆仓库
 
 ```bash
@@ -44,6 +46,15 @@ cargo run -- run -c config.toml
 
 - **lychee**：用于检查文档中的死链（CI 中使用）。安装：`cargo install lychee`
 - **rsvg-convert**：用于 SVG 渲染验证（macOS: `brew install librsvg`，Linux: `apt install librsvg2-bin`）
+
+## 扩展数据库适配器
+
+1. 在 `src/config/database.rs` 给 `DatabaseDriver` 增加一种连接配置，定义参数校验、运行摘要和可选的本地文件路径。密码通过环境变量读取。
+2. 在 `src/infrastructure/output/database/` 新增驱动模块，实现 `Adapter` 并在 `create` 中注册。按字段投影创建表，在 `encode` 中转换为空值、整数或文本，使用列名和驱动参数绑定批量写入。
+3. `Writer` 负责组批和事务生命周期。适配器的 `write` 不得自行提交。若数据库的 DDL 会自动提交，先建表再开启写入事务。
+4. 更新交互式向导和配置示例，在 `tests/integration/database.rs` 验证建表、追加、NULL、长文本、跨批回滚及独立连接读回。
+
+达梦真库测试需要隔离库的建表和删表权限。设置 `DM_HOST`、`DM_PORT`、`DM_USER`、`DM_PASS` 后运行 `cargo test --locked --test integration dameng_live_import -- --ignored`。测试只操作本次生成的表。
 
 ## 编码规约
 

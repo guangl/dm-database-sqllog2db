@@ -49,7 +49,22 @@ inputs = ["{input}"]
 # 命令行参数 --from / --to / --top 会覆盖以上配置。命令行与配置均未提供时，stats 不做时间过滤（top 默认为 20）。
 
 # ===================== 导出器配置 =====================
-# 同一时刻只能启用一个导出器。优先级：parquet > csv
+# 数据库导入时请注释文件导出器，以下两种配置任选一种。
+# [exporter.database]
+# driver = "duckdb"
+# file = "outputs/logs.duckdb"
+# table = "sqllog"
+# batch_size = 500
+
+# [exporter.database]
+# driver = "dameng"
+# host = "127.0.0.1"
+# port = 5236
+# user = "LOG_WRITER"
+# password_env = "DM_PASS"
+# table = "sqllog"
+
+# 同时配置文件导出器时优先选择 Parquet
 
 {exporter}"#
     )
@@ -97,4 +112,38 @@ row_group_rows = 65536
 "#
     );
     render(input, &exporter)
+}
+
+pub(crate) fn duckdb(input: &str, file: &str) -> String {
+    let file = escape_path(file);
+    render(
+        input,
+        &format!(
+            r#"[exporter.database]
+driver = "duckdb"
+file = "{file}"
+table = "sqllog"
+batch_size = 500
+"#
+        ),
+    )
+}
+
+pub(crate) fn dameng(input: &str, host: &str, port: u16, user: &str) -> String {
+    let host = toml::Value::String(host.into());
+    let user = toml::Value::String(user.into());
+    render(
+        input,
+        &format!(
+            r#"[exporter.database]
+driver = "dameng"
+host = {host}
+port = {port}
+user = {user}
+password_env = "DM_PASS"
+table = "sqllog"
+batch_size = 500
+"#
+        ),
+    )
 }

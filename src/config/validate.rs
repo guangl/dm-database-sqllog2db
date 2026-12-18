@@ -71,7 +71,15 @@ impl Config {
         if let Some(output) = &self.output
             && let Some(names) = &output.fields
         {
-            for name in names {
+            for (index, name) in names.iter().enumerate() {
+                if self.exporter.database.is_some() && names[..index].contains(name) {
+                    return Err(ConfigError::InvalidValue {
+                        field: "output.fields".into(),
+                        value: name.clone(),
+                        reason: "duplicate database column".into(),
+                    }
+                    .into());
+                }
                 if !crate::pipeline::FIELD_NAMES.contains(&name.as_str()) {
                     return Err(Error::Config(ConfigError::InvalidValue {
                         field: "output.fields".to_string(),

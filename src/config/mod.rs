@@ -1,5 +1,6 @@
 //! Config 模块：根 Config 结构、子模块（sqllog/exporter/logging）、validate。
 
+pub mod database;
 pub mod exporter;
 pub mod logging;
 pub mod sqllog;

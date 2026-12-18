@@ -7,8 +7,8 @@ use clap::{Parser, Subcommand};
     name = "sqllog2db",
     bin_name = "sqllog2db",
     version,
-    about = "Parse DM database SQL logs and export to Parquet/CSV",
-    long_about = "A lightweight and efficient CLI tool for parsing DM database SQL logs (streaming) and exporting to Parquet or CSV.",
+    about = "Parse DM database SQL logs and export to Parquet/CSV, DuckDB or Dameng",
+    long_about = "A lightweight and efficient CLI tool for parsing DM database SQL logs (streaming) and exporting to Parquet, CSV, DuckDB or Dameng.",
     after_help = "\
 EXAMPLES:
     Export logs directly to CSV:
@@ -46,11 +46,14 @@ pub struct Cli {
 pub enum Commands {
     /// Run the log export task
     #[command(
-        long_about = "Run the log export task. Parses DM database SQL log files and exports them to Parquet or CSV based on the configuration file.",
+        long_about = "Run the log export task. Parses DM database SQL log files and exports them to Parquet, CSV, DuckDB or Dameng based on the configuration file.",
         after_help = "\
 EXAMPLES:
     Export directly to CSV or Parquet:
         sqllog2db run ./sqllogs -o result.csv
+
+    Append logs to a DuckDB table:
+        sqllog2db run ./sqllogs -o logs.duckdb
 
     Export one full day:
         sqllog2db run ./sqllogs --from 2026-12-01 --to 2026-12-01 -o dec01.csv
@@ -61,12 +64,12 @@ EXAMPLES:
     Override input paths from CLI:
         sqllog2db run -c config.toml --input 'sqllogs/*.log' --input archive.log
 
-Configuration file sections: [exporter.parquet] / [exporter.csv] for output, [filter] for filters (include and exclude; SQL and metrics inside each group)."
+Configuration file sections: [exporter.parquet] / [exporter.csv] / [exporter.database] for output, [filter] for filters (include and exclude; SQL and metrics inside each group)."
     )]
     Run {
         #[command(flatten)]
         source: SourceArgs,
-        /// Output file (.csv or .parquet). Overrides the configured exporter.
+        /// Output file (.csv, .parquet or .duckdb). Overrides the configured exporter.
         #[arg(short, long)]
         output: Option<String>,
     },

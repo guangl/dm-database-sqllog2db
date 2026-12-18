@@ -10,6 +10,7 @@ fn default_config() -> Config {
             ..Default::default()
         },
         exporter: crate::config::ExporterConfig {
+            database: None,
             csv: Some(CsvExporterConfig::default()),
             ..Default::default()
         },

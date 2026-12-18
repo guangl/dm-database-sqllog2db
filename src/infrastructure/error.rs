@@ -94,7 +94,7 @@ impl Error {
                     "Check the field value in the configuration file."
                 }
                 ConfigError::NoExporters => {
-                    "Configure [exporter.parquet] or [exporter.csv], or use run -o result.csv."
+                    "Configure [exporter.parquet], [exporter.csv] or [exporter.database], or use run -o result.csv."
                 }
             },
             Error::File(e) => match e {
@@ -147,7 +147,7 @@ pub enum ConfigError {
         reason: String,
     },
 
-    #[error("At least one exporter must be configured (parquet/csv)")]
+    #[error("At least one exporter must be configured (parquet/csv/database)")]
     NoExporters,
 }
 

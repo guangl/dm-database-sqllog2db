@@ -81,6 +81,14 @@ pub fn handle_init_interactive(output_path: &str, force: bool) -> Result<()> {
 pub enum ExporterChoice {
     Parquet,
     Csv,
+    DuckDb {
+        file: String,
+    },
+    Dameng {
+        host: String,
+        port: u16,
+        user: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,7 +122,10 @@ fn ask_exporter(
     writer: &mut impl Write,
     buf: &mut String,
 ) -> Result<ExporterChoice> {
-    write!(writer, "导出格式 (parquet/csv) [default: parquet]: ")?;
+    write!(
+        writer,
+        "导出格式 (parquet/csv/duckdb/dameng) [default: parquet]: "
+    )?;
     writer.flush()?;
     let mut last_input = String::new();
     for _ in 0..3 {
@@ -124,8 +135,47 @@ fn ask_exporter(
         match last_input.as_str() {
             "" | "parquet" => return Ok(ExporterChoice::Parquet),
             "csv" => return Ok(ExporterChoice::Csv),
+            "duckdb" => {
+                let file = prompt_line(
+                    reader,
+                    writer,
+                    "DuckDB 输出文件路径 [default: outputs/logs.duckdb]: ",
+                    "outputs/logs.duckdb",
+                    buf,
+                )?;
+                return Ok(ExporterChoice::DuckDb { file });
+            }
+            "dameng" => {
+                let host = prompt_line(
+                    reader,
+                    writer,
+                    "达梦主机 [default: 127.0.0.1]: ",
+                    "127.0.0.1",
+                    buf,
+                )?;
+                let raw = prompt_line(reader, writer, "端口 [default: 5236]: ", "5236", buf)?;
+                let port = raw.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(|| {
+                    ConfigError::InvalidValue {
+                        field: "exporter.database.port".into(),
+                        value: raw,
+                        reason: "expected 1..65535".into(),
+                    }
+                })?;
+                let user = prompt_line(
+                    reader,
+                    writer,
+                    "用户名 [default: LOG_WRITER]: ",
+                    "LOG_WRITER",
+                    buf,
+                )?;
+                writeln!(writer, "运行导入前请设置环境变量 DM_PASS。")?;
+                return Ok(ExporterChoice::Dameng { host, port, user });
+            }
             _ => {
-                write!(writer, "无效格式\"{last_input}\"，请输入 parquet 或 csv: ")?;
+                write!(
+                    writer,
+                    "无效格式\"{last_input}\"，请输入 parquet、csv、duckdb 或 dameng: "
+                )?;
                 writer.flush()?;
             }
         }
@@ -133,7 +183,7 @@ fn ask_exporter(
     Err(Error::Config(ConfigError::InvalidValue {
         field: "exporter".to_owned(),
         value: last_input,
-        reason: "must be 'parquet' or 'csv'".to_owned(),
+        reason: "must be 'parquet', 'csv', 'duckdb' or 'dameng'".to_owned(),
     }))
 }
 
@@ -152,20 +202,22 @@ pub fn run_wizard(reader: &mut impl BufRead, writer: &mut impl Write) -> Result<
         &mut buf,
     )?;
     let exporter = ask_exporter(reader, writer, &mut buf)?;
-    let (name, default) = match exporter {
-        ExporterChoice::Parquet => ("Parquet", ParquetExporterConfig::DEFAULT_FILE),
-        ExporterChoice::Csv => ("CSV", CsvExporterConfig::DEFAULT_FILE),
+    let mut file = |name: &str, default: &str| {
+        prompt_line(
+            reader,
+            writer,
+            &format!("{name} 输出文件路径 [default: {default}]: "),
+            default,
+            &mut buf,
+        )
     };
-    let file = prompt_line(
-        reader,
-        writer,
-        &format!("{name} 输出文件路径 [default: {default}]: "),
-        default,
-        &mut buf,
-    )?;
     let (parquet_file, csv_file) = match exporter {
-        ExporterChoice::Parquet => (Some(file), None),
-        ExporterChoice::Csv => (None, Some(file)),
+        ExporterChoice::Parquet => (
+            Some(file("Parquet", ParquetExporterConfig::DEFAULT_FILE)?),
+            None,
+        ),
+        ExporterChoice::Csv => (None, Some(file("CSV", CsvExporterConfig::DEFAULT_FILE)?)),
+        ExporterChoice::DuckDb { .. } | ExporterChoice::Dameng { .. } => (None, None),
     };
     Ok(WizardAnswers {
         inputs,
@@ -177,7 +229,11 @@ pub fn run_wizard(reader: &mut impl BufRead, writer: &mut impl Write) -> Result<
 
 impl WizardAnswers {
     fn render(&self) -> String {
-        match self.exporter {
+        match &self.exporter {
+            ExporterChoice::DuckDb { file } => template::duckdb(&self.inputs, file),
+            ExporterChoice::Dameng { host, port, user } => {
+                template::dameng(&self.inputs, host, *port, user)
+            }
             ExporterChoice::Parquet => template::parquet(
                 &self.inputs,
                 self.parquet_file

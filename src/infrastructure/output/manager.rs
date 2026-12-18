@@ -10,6 +10,7 @@ use log::info;
 pub(crate) enum ExporterManager {
     Parquet(Box<ParquetExporter>),
     Csv(Box<CsvExporter>),
+    Database(Box<dyn Exporter>, bool),
 }
 
 impl std::fmt::Debug for ExporterManager {
@@ -39,11 +40,19 @@ impl ExporterManager {
                 info!("Using Parquet exporter: {}", cfg.file);
                 Self::Parquet(Box::new(ParquetExporter::with_projection(cfg, projection)))
             }
+            ActiveExporter::Database(cfg) => {
+                let normalized = projection.includes_normalized_sql;
+                Self::Database(super::database::create(cfg, projection)?, normalized)
+            }
             ActiveExporter::Csv(cfg) => {
                 info!("Using CSV exporter: {}", cfg.file);
                 Self::Csv(Box::new(CsvExporter::with_projection(cfg, projection)))
             }
         })
+    }
+
+    pub(crate) fn is_database(&self) -> bool {
+        matches!(self, Self::Database(..))
     }
 
     pub(crate) fn is_csv(&self) -> bool {
@@ -52,6 +61,7 @@ impl ExporterManager {
 
     pub(crate) fn includes_normalized_sql(&self) -> bool {
         match self {
+            Self::Database(_, normalized) => *normalized,
             Self::Csv(e) => e.projection.includes_normalized_sql,
             Self::Parquet(e) => e.projection.includes_normalized_sql,
         }
@@ -78,6 +88,7 @@ impl ExporterManager {
         match self {
             Self::Parquet(_) => "Parquet",
             Self::Csv(_) => "CSV",
+            Self::Database(..) => "Database",
         }
     }
 
@@ -85,6 +96,7 @@ impl ExporterManager {
         match self {
             Self::Parquet(e) => e.initialize(),
             Self::Csv(e) => e.initialize(),
+            Self::Database(e, _) => e.initialize(),
         }
     }
 
@@ -97,6 +109,7 @@ impl ExporterManager {
         match self {
             Self::Parquet(e) => e.export_one_normalized(sqllog, normalized),
             Self::Csv(e) => e.export_one_normalized(sqllog, normalized),
+            Self::Database(e, _) => e.export_one_normalized(sqllog, normalized),
         }
     }
 
@@ -104,6 +117,7 @@ impl ExporterManager {
         match self {
             Self::Parquet(e) => e.finalize(),
             Self::Csv(e) => e.finalize(),
+            Self::Database(e, _) => e.finalize(),
         }
     }
 
@@ -111,6 +125,7 @@ impl ExporterManager {
         match self {
             Self::Parquet(e) => e.stats_snapshot(),
             Self::Csv(e) => e.stats_snapshot(),
+            Self::Database(e, _) => e.stats_snapshot(),
         }
     }
 }

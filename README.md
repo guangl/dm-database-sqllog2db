@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/guangl/sqllog2db?style=flat-square&logo=github&logoColor=white&label=release)](https://github.com/guangl/sqllog2db/releases)
 [![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-解析达梦数据库 SQL 日志并导出为 Parquet 或 CSV。Parquet 是默认格式。
+解析达梦数据库 SQL 日志并导出为 Parquet、CSV，或直接写入 DuckDB 和达梦 DM8。初始化模板默认使用 Parquet。
 
 > **停止维护**：由于达梦数据库不支持 Rust 以及 macOS，所以本仓库不再进行更新。
 
@@ -31,6 +31,9 @@ sqllog2db stats ./sqllogs --rank-by total-time --top 10
 
 # 导出 CSV。将文件名换成 result.parquet 即可导出 Parquet
 sqllog2db run ./sqllogs -o result.csv
+
+# 追加到 DuckDB 文件的 sqllog 表
+sqllog2db run ./sqllogs -o logs.duckdb
 ```
 
 统计使用 `[ORA]` 记录。每种 SQL 模式都列出执行次数（`count`）和第 95 百分位耗时（`p95_ms`）。加 `-v` 可追到单次慢 SQL 的来源文件和会话。
@@ -45,13 +48,14 @@ sqllog2db run ./sqllogs -o result.csv
 - **灵活的输入模式**：支持单文件路径、目录自动扫描（递归查找 `.log` 文件）或 glob 模式（如 `./logs/2025-*.log`）。结果按路径排序以在多次运行间保持确定性顺序。
 - **Parquet 导出器（默认）**：按 row group 流式写入，默认使用 ZSTD level 1 压缩；也支持 Snappy 和不压缩。可直接供 DuckDB、Spark、Polars 和 Pandas 分析。
 - **CSV 导出器**：1 MiB `BufWriter` 配合 `itoa` 零分配整数格式化，实现高吞吐、低延迟输出。`memchr` 的 SIMD 加速字节搜索处理 CSV 转义。CSV 和 Parquet 共用有界解析队列、单写入器及进度条，按顺序输出单个文件。
+- **[数据库导入](docs/config-reference.md#exporterdatabase)** 支持 DuckDB 文件和达梦 DM8，自动建表、分批追加，写入失败时回滚。数据库配置与文件导出器互斥。
 - **优先级路由的 ExporterManager**：每次运行只有一个导出器处于活动状态；多个同时配置时按 Parquet > CSV 选择。
 
 ### 过滤与字段控制
 
 - **逐条过滤**支持用户名、IP、会话、线程、应用和语句标签。标签直接填写 `SEL`、`INS` 等方括号内的值。同一字段内可任选一个值，多个包含字段必须同时匹配，命中任一排除字段即丢弃。时间范围由 `[filter.include]` 中的 `start_ts` 和 `end_ts` 指定。
 - **整笔事务过滤**支持 SQL 子串 `sql`、执行 ID 集合 `exec_ids`、最小执行时长 `min_runtime_ms` 和最小行数 `min_row_count`。同一组内任一条件命中就选中该事务。跨文件的排除优先于包含及显式指定的 `trxids`。
-- 在 `[output].fields` 中按所需顺序列出导出字段，CSV 和 Parquet 都按这个顺序写出所选列。
+- 在 `[output].fields` 中按所需顺序列出导出字段，CSV、Parquet 和数据库都按这个顺序写出所选列。
 
 ### 配置与性能
 
@@ -91,7 +95,7 @@ cargo build --release --no-default-features --features all-parsers
 1. 预检展开文件、目录和 glob，按路径排序，同一文件的多个硬链接或符号链接只读取一次，并将结果交给导出引擎。
 2. **解析**：每个文件自动识别格式后流式读取：传统 SQL 日志使用 `dm-database-parser-sqllog`，JDBC 驱动日志使用 `dm-database-driver-log`。两种输入都会适配到统一记录模型，再提取用户、SQL 文本、执行时长、行数、会话 ID 等字段。
 3. **处理管道**：解析后的记录通过可选的处理管道。当管道为空（无过滤器）时，记录通过零开销快速路径绕过所有功能逻辑。当管道活跃时，运行编译好的正则过滤器。
-4. **导出**：活跃的导出器（Parquet 或 CSV，按优先级选择）写入每条记录。ExporterManager 将记录路由到单一配置的导出器。
+4. **导出**：活跃的导出器（Parquet、CSV 或数据库）写入每条记录。ExporterManager 将记录路由到单一配置的导出器。
 
 这种流式设计保持内存使用恒定——100 MB 日志文件和 100 GB 日志文件消耗相同的峰值内存。
 
@@ -104,13 +108,13 @@ graph LR
     E -->|empty| F[ExporterManager]
     E -->|filters| G[FilterProcessor]
     G --> F
-    F --> H[Parquet / CSV]
+    F --> H[Parquet / CSV / Database]
 ```
 
 同样的流程以文本形式表达：
 
 ```
-输入 .log 文件 --> 格式识别 --> 解析器适配器 --> LogRecord --> 处理管道 --> ExporterManager --> Parquet / CSV
+输入 .log 文件 --> 格式识别 --> 解析器适配器 --> LogRecord --> 处理管道 --> ExporterManager --> Parquet / CSV / Database
 ```
 
 ### 关键模块
@@ -120,7 +124,7 @@ graph LR
 - `cli/` 负责命令分派、配置覆盖和退出码。`config/` 负责 TOML 模板、解析和校验。
 - `application/engine/` 准备导出计划，按文件顺序执行过滤和写入，汇总进度与错误。
 - `domain/model.rs` 定义统一的 `LogRecord`。`domain/pipeline/` 定义过滤器、参数绑定和导出字段。
-- `infrastructure/input/` 展开输入路径、识别格式并按需预读。`infrastructure/output/` 根据同一份字段定义写出 CSV 或 Parquet。
+- `infrastructure/input/` 展开输入路径、识别格式并按需预读。`infrastructure/output/` 根据同一份字段定义写出 CSV、Parquet 或写入数据库。
 - `stats/runner.rs` 扫描日志，`stats/aggregate.rs` 计算各 SQL 模式的调用次数、P95 和累计耗时，`stats/report.rs` 格式化排行结果。
 
 ## 安装

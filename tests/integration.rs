@@ -2,6 +2,7 @@
 
 mod integration {
     mod commands;
+    mod database;
     mod diagnostics;
     mod export;
     mod export_regressions;

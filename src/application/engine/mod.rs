@@ -36,6 +36,7 @@ pub fn run(
     verbose: bool,
     interrupted: &Arc<AtomicBool>,
 ) -> Result<ErrorStats> {
+    cfg.exporter.validate()?;
     cfg.validate_filter_time_range()?;
     cfg.validate_output_fields()?;
     let total_start = Instant::now();
@@ -86,12 +87,9 @@ pub(crate) fn run_with_files(
     // A dangling symlink or case-insensitive alias may resolve only after export.
     if !output.stats.parse_error_records.is_empty()
         && let Some(error) = &cfg.error
+        && let Some(path) = cfg.exporter.output_file()
     {
-        crate::input::check_destination(
-            "error.file",
-            error.file.as_ref(),
-            plan.output_file.as_ref(),
-        )?;
+        crate::input::check_destination("error.file", error.file.as_ref(), path.as_ref())?;
     }
     let error_file = write_error_log(cfg, &output.stats);
     prepare::check_interrupted(interrupted)?;
@@ -99,7 +97,7 @@ pub(crate) fn run_with_files(
         quiet,
         verbose,
         &RunSummary {
-            output_file: plan.output_file,
+            output_file: &plan.destination,
             error_file,
             elapsed: total_start.elapsed().as_secs_f64(),
             processed_files: &output.files,

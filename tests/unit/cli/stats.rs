@@ -15,6 +15,7 @@ fn make_test_config_with_log() -> (Config, tempfile::TempDir) {
             path_deprecated: None,
         },
         exporter: ExporterConfig {
+            database: None,
             parquet: None,
             csv: Some(CsvExporterConfig {
                 file: dir.path().join("out.csv").to_str().unwrap().to_string(),

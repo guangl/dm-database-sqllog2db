@@ -105,6 +105,7 @@ fn test_check_csv_output_in_existing_dir() {
     let out_file = dir.path().join("out.csv");
     let mut cfg = config_with_log_dir(dir.path().to_str().unwrap());
     cfg.exporter = ExporterConfig {
+        database: None,
         parquet: None,
         csv: Some(CsvExporterConfig {
             file: out_file.to_str().unwrap().to_string(),
@@ -125,6 +126,7 @@ fn test_check_csv_existing_writable_file() {
     std::fs::write(&out_file, "").unwrap(); // pre-create file
     let mut cfg = config_with_log_dir(dir.path().to_str().unwrap());
     cfg.exporter = ExporterConfig {
+        database: None,
         parquet: None,
         csv: Some(CsvExporterConfig {
             file: out_file.to_str().unwrap().to_string(),

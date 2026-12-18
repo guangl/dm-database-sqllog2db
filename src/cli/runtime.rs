@@ -96,6 +96,21 @@ pub(super) fn apply_output(cfg: &mut Config, output: &str) -> Result<()> {
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("");
+    if extension.eq_ignore_ascii_case("duckdb") {
+        use crate::config::database::{DatabaseConfig, DatabaseDriver};
+        cfg.exporter.csv = None;
+        cfg.exporter.parquet = None;
+        if let Some(DatabaseConfig {
+            driver: DatabaseDriver::DuckDb { file },
+            ..
+        }) = &mut cfg.exporter.database
+        {
+            output.clone_into(file);
+        } else {
+            cfg.exporter.database = Some(DatabaseConfig::duckdb(output.into()));
+        }
+        return Ok(());
+    }
     let file = if extension.eq_ignore_ascii_case("csv") {
         cfg.exporter.parquet = None;
         &mut cfg.exporter.csv.get_or_insert_with(Default::default).file
@@ -110,9 +125,10 @@ pub(super) fn apply_output(cfg: &mut Config, output: &str) -> Result<()> {
         return Err(Error::Config(ConfigError::InvalidValue {
             field: "--output".into(),
             value: output.into(),
-            reason: "expected a .csv or .parquet filename".into(),
+            reason: "expected a .csv, .parquet or .duckdb filename".into(),
         }));
     };
+    cfg.exporter.database = None;
     output.clone_into(file);
     Ok(())
 }

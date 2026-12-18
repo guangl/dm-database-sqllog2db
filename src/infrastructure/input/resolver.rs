@@ -96,15 +96,17 @@ pub(crate) fn check_logging_identity(
 
 /// Reject output aliases before opening a truncating or appending writer.
 pub(crate) fn check_output_identity(cfg: &Config, inputs: &[PathBuf]) -> Result<()> {
-    let Some(output) = cfg.exporter.output_file().map(Path::new) else {
-        return Ok(());
-    };
+    let output = cfg.exporter.output_file().map(Path::new);
     check_logging_identity(cfg, inputs, true)?;
-    check_inputs(output, "exporter.file", inputs)?;
+    if let Some(output) = output {
+        check_inputs(output, "exporter.file", inputs)?;
+    }
     if let Some(error) = &cfg.error {
         let path = Path::new(&error.file);
         check_inputs(path, "error.file", inputs)?;
-        check_destination("error.file", path, output)?;
+        if let Some(output) = output {
+            check_destination("error.file", path, output)?;
+        }
     }
     Ok(())
 }

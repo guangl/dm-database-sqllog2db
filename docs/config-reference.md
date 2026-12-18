@@ -6,7 +6,7 @@
 
 - 省略 `[replace_parameters]`：不替换参数，不输出 `normalized_sql` 列。
 - 省略 `[logging]` / `[error]`：不创建对应日志文件，诊断信息默认输出到 stderr。
-- 省略所有 `[exporter.*]`：`run` 可用 `-o result.csv` 或 `-o result.parquet` 指定导出器。独立校验导出配置时需要导出器，`stats` 无需导出器。
+- 省略所有 `[exporter.*]`：`run` 可用 `-o result.csv`、`-o result.parquet` 或 `-o logs.duckdb` 指定导出器。独立校验导出配置时需要导出器，`stats` 无需导出器。
 - 省略 `[sqllog]`：不默认读取 sqllogs 目录；通过配置 inputs、命令行位置参数或 `--input` 提供输入。
 - 省略 filter / output / stats：不附加过滤、字段投影或统计选项。统计命令自身的 top-N 等默认参数不变。
 
@@ -172,6 +172,43 @@ sql = ["SELECT 1", "FROM DUAL"]
 
 ---
 
+## [exporter.database]
+
+可以用 `sqllog2db init -i` 选择 duckdb 或 dameng。手动编辑时保留 `[sqllog]` 和需要的过滤配置，移除 `[exporter.csv]`、`[exporter.parquet]`，从下面两种配置中选择一种。运行 `sqllog2db run -c config.toml`。指定 `-o result.csv` 或 `-o result.parquet` 时只写文件。
+
+### DuckDB
+
+```toml
+[exporter.database]
+driver = "duckdb"
+file = "outputs/logs.duckdb"
+table = "sqllog"
+batch_size = 500
+```
+
+也可直接运行 `sqllog2db run ./sqllogs -o logs.duckdb`。程序内嵌 DuckDB，首次运行自动创建目录、数据库文件和表。请使用持久化文件路径。查询示例为 `SELECT count(*) FROM sqllog`。
+
+### 达梦 DM8
+
+```toml
+[exporter.database]
+driver = "dameng"
+host = "127.0.0.1"
+port = 5236
+user = "LOG_WRITER"
+password_env = "DM_PASS"
+table = "sqllog"
+batch_size = 500
+```
+
+运行前将密码放入环境变量 `DM_PASS`，也可以通过 `password_env` 改用其他变量名。默认端口为 5236。配置校验不连接数据库。达梦在当前模式下使用带双引号的表名和列名，区分大小写的库中可用 `SELECT "sql", "exec_id" FROM "sqllog"` 查询。
+
+### 写入规则
+
+- 默认表名为 `sqllog`。表名限 ASCII 字母、数字和下划线，首字符不能是数字。首次建表需要建表权限。已有表按列名追加，重复运行会重复写入。程序不会删除表或自动迁移已有列。
+- `[output].fields` 决定建表列及写入顺序。执行点用 SMALLINT，指标用 BIGINT，缺失指标写入 NULL。达梦的 SQL 和 normalized_sql 使用 CLOB，其他文本列使用 VARCHAR(1024)。SQL 文本作为数据绑定，日志中的语句不会执行。
+- `batch_size` 默认为 500，必须为正整数。每批文本达到 8 MiB 时也会刷新。所有批次共用一次数据事务，写入失败或提交前检测到中断时回滚。达梦建表独立提交，失败后可能保留空表。可恢复的解析错误沿用原有跳过策略，成功解析的记录仍会提交。
+
 ## [exporter.parquet]
 
 Parquet 是 init 模板显式选择的导出格式，适合大数据量归档和分析；省略 exporter 时不会自动启用。导出器按 row group 流式写入，并在缓冲数据约达 64 MiB 时提前刷新，避免长 SQL 导致内存无界增长。
@@ -220,7 +257,7 @@ append = false
 
 ## [output]（可选）
 
-字段投影：选择导出哪些列以及列的顺序，对 Parquet 和 CSV 同时生效。省略该段时默认包含 `exec_time_ms` 和 `exec_time_us` 两个耗时列。
+字段投影：选择导出哪些列以及列的顺序，对 Parquet、CSV 和数据库均生效。省略该段时默认包含 `exec_time_ms` 和 `exec_time_us` 两个耗时列。
 
 ```toml
 [output]
@@ -244,7 +281,7 @@ CSV 和 Parquet 按每条日志的原始单位写入耗时。默认导出时，`
 
 ### 导出器优先级
 
-每次运行只有一个导出器处于活动状态。优先级：Parquet > CSV。建议一次只保留一个启用的导出器配置节。
+每次运行只有一个导出器处于活动状态。数据库配置与文件导出器互斥。两个文件导出器同时配置时优先选择 Parquet。建议一次只保留一个启用的导出器配置节。
 
 ### 处理管道快速路径
 
@@ -262,7 +299,7 @@ sqllog2db 提供四个子命令：
 
 **`sqllog2db validate`** — 校验配置文件。`-c` 指定配置文件路径，通过时显示 `Configuration valid.` 并返回 0，失败时输出 `[FAIL] <字段>: <原因>` 并以非零码退出。
 
-**`sqllog2db run`** 将日志导出到 `-o` 指定的 CSV 或 Parquet 文件。后缀决定导出格式，同格式的配置选项继续生效。`--from`、`--to` 与已有导出过滤条件同时生效。
+**`sqllog2db run`** 将日志导出到 `-o` 指定的 CSV、Parquet 或 DuckDB 文件。后缀决定导出格式，同格式的配置选项继续生效。`--from`、`--to` 与已有导出过滤条件同时生效。
 
 **`sqllog2db stats`** 从 `[ORA]` 记录归并 SQL 模式，默认显示调用次数和 P95 耗时两张排名表。命令行选项 `--rank-by p95` 只显示 P95 榜，`--rank-by total-time` 显示单次慢 SQL 和累计耗时榜。加 `-v` 可查看单次慢 SQL 的来源文件和会话 ID。耗时统计只使用有效的非负耗时，保留零值。单次慢 SQL 按原始微秒值换算为毫秒。`--top N` 指定每张榜单的条数，默认 20，最小为 1。命令行参数覆盖配置后再校验。`--from` 和 `--to` 分别覆盖配置中的 `[stats].from` 和 `[stats].to`。
 

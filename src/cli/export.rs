@@ -29,11 +29,9 @@ pub(super) fn execute(
     if let Some(error) = &cfg.error {
         crate::input::check_destination("error.file", error.file.as_ref(), config_path.as_ref())?;
     }
-    let output = cfg
-        .exporter
-        .output_file()
-        .ok_or(crate::error::ConfigError::NoExporters)?;
-    crate::input::check_destination("exporter.file", output.as_ref(), config_path.as_ref())?;
+    if let Some(output) = cfg.exporter.output_file() {
+        crate::input::check_destination("exporter.file", output.as_ref(), config_path.as_ref())?;
+    }
     let inputs = preflight::check(&cfg);
     engine::check_logging_identity(&cfg, &inputs.files, true)?;
     if let Some(log) = cfg.logging.as_ref().and_then(|log| log.file.as_deref()) {

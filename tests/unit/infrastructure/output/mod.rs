@@ -82,6 +82,7 @@ fn test_from_config_no_exporters_error() {
     use crate::config::{Config, ExporterConfig, SqllogConfig};
     let cfg = Config {
         exporter: ExporterConfig {
+            database: None,
             parquet: None,
             csv: None,
         },
@@ -124,6 +125,7 @@ fn normalization_requires_both_parameter_replacement_and_a_projected_column() {
     for csv in [true, false] {
         let mut config = Config {
             exporter: ExporterConfig {
+                database: None,
                 csv: csv.then(Default::default),
                 parquet: (!csv).then(Default::default),
             },

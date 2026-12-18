@@ -61,6 +61,7 @@ pub(super) fn make_run_config(inputs: &[&Path], csv_file: &Path) -> Config {
             path_deprecated: None,
         },
         exporter: ExporterConfig {
+            database: None,
             parquet: None,
             csv: Some(CsvExporterConfig {
                 file: csv_file.to_str().unwrap().to_string(),

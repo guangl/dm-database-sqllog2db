@@ -13,16 +13,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Only an export with distinct input and output files may open the writer.
-pub(super) struct ExportPlan<'a> {
-    pub(super) output_file: &'a str,
+pub(super) struct ExportPlan {
+    pub(super) destination: String,
     pub(super) files: Vec<PathBuf>,
     pub(super) pipeline: Pipeline,
     _spool: Option<tempfile::NamedTempFile>,
 }
 
-impl<'a> ExportPlan<'a> {
+impl ExportPlan {
     pub(super) fn prepare(
-        cfg: &'a Config,
+        cfg: &Config,
         files: Vec<PathBuf>,
         range: TimeRange,
         interrupted: &std::sync::atomic::AtomicBool,
@@ -35,11 +35,11 @@ impl<'a> ExportPlan<'a> {
             piped.then_some(&mut stdin as &mut dyn std::io::Read),
             interrupted,
         )?;
-        let output_file = cfg.exporter.output_file().ok_or(ConfigError::NoExporters)?;
+        let destination = cfg.exporter.destination().ok_or(ConfigError::NoExporters)?;
         check_output_identity(cfg, &files)?;
         let pipeline = prepare_pipeline(cfg.filter.as_ref(), &files, range, interrupted)?;
         Ok(Self {
-            output_file,
+            destination,
             files,
             pipeline,
             _spool: spool,

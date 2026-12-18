@@ -29,7 +29,14 @@ pub(super) fn run_sequential(
         console,
         interrupted,
     );
-    // Always flush the writer. If both operations fail, preserve the processing error.
+    // An unfinished database writer rolls back on drop. File writers still flush on failure.
+    let result = if exporter.is_database() {
+        let output = result?;
+        super::prepare::check_interrupted(interrupted)?;
+        Ok(output)
+    } else {
+        result
+    };
     let finalized = exporter.finalize();
     if !console.quiet {
         exporter.log_stats();

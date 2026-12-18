@@ -10,6 +10,7 @@ fn make_csv_config(log_path: &str, csv_path: &str) -> Config {
             path_deprecated: None,
         },
         exporter: ExporterConfig {
+            database: None,
             parquet: None,
             csv: Some(CsvExporterConfig {
                 file: csv_path.to_string(),

@@ -1,9 +1,11 @@
+use super::database::DatabaseConfig;
 use crate::error::{ConfigError, Error, Result};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ExporterConfig {
+    pub database: Option<DatabaseConfig>,
     pub parquet: Option<ParquetExporterConfig>,
     pub csv: Option<CsvExporterConfig>,
 }
@@ -11,6 +13,7 @@ pub struct ExporterConfig {
 /// The selected output backend; Parquet takes precedence when both are configured.
 #[derive(Clone, Copy)]
 pub(crate) enum ActiveExporter<'a> {
+    Database(&'a DatabaseConfig),
     Parquet(&'a ParquetExporterConfig),
     Csv(&'a CsvExporterConfig),
 }
@@ -21,13 +24,22 @@ impl ExporterConfig {
             .as_ref()
             .map(ActiveExporter::Parquet)
             .or_else(|| self.csv.as_ref().map(ActiveExporter::Csv))
+            .or_else(|| self.database.as_ref().map(ActiveExporter::Database))
     }
 
     pub(crate) fn output_file(&self) -> Option<&str> {
-        self.active().map(|exporter| match exporter {
-            ActiveExporter::Parquet(cfg) => cfg.file.as_str(),
-            ActiveExporter::Csv(cfg) => cfg.file.as_str(),
-        })
+        match self.active()? {
+            ActiveExporter::Database(cfg) => cfg.file(),
+            ActiveExporter::Parquet(cfg) => Some(&cfg.file),
+            ActiveExporter::Csv(cfg) => Some(&cfg.file),
+        }
+    }
+
+    pub(crate) fn destination(&self) -> Option<String> {
+        match self.active()? {
+            ActiveExporter::Database(cfg) => Some(cfg.destination()),
+            _ => self.output_file().map(str::to_owned),
+        }
     }
 
     pub(super) fn has_any(&self) -> bool {
@@ -42,6 +54,17 @@ impl ExporterConfig {
     pub fn validate(&self) -> Result<()> {
         if !self.has_any() {
             return Err(Error::Config(ConfigError::NoExporters));
+        }
+        if let Some(db) = &self.database {
+            if self.csv.is_some() || self.parquet.is_some() {
+                return Err(ConfigError::InvalidValue {
+                    field: "exporter.database".into(),
+                    value: String::new(),
+                    reason: "cannot combine database and file exporters".into(),
+                }
+                .into());
+            }
+            db.validate()?;
         }
         if let Some(parquet) = &self.parquet {
             parquet.validate()?;

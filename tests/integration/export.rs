@@ -137,6 +137,7 @@ fn mixed_duration_units_filter_and_export_to_csv_and_parquet() {
     cfg.output = None;
     let parquet = dir.path().join("out.parquet");
     cfg.exporter = ExporterConfig {
+        database: None,
         csv: None,
         parquet: Some(ParquetExporterConfig {
             file: parquet.to_str().unwrap().into(),
@@ -221,6 +222,7 @@ fn test_handle_run_parquet_output_row_count() {
             path_deprecated: None,
         },
         exporter: ExporterConfig {
+            database: None,
             parquet: Some(ParquetExporterConfig {
                 file: parquet_file.to_string_lossy().into_owned(),
                 row_group_rows: 4,
