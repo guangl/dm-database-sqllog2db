@@ -39,7 +39,7 @@ jobs:
       - id: trust
         run: echo "trusted=${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner) }}" >> "$GITHUB_OUTPUT"
       - run: cargo fmt --all -- --check
-      - run: cargo package --list --locked > /dev/null
+      - run: cargo metadata --locked --offline --no-deps --format-version 1 > /dev/null
 
   test:
     needs: public-checks
