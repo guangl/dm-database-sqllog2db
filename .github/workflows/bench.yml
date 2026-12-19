@@ -12,6 +12,7 @@ env:
 
 jobs:
   benchmark:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner)
     name: Run Benchmarks
     # NOTE: This job is data-collection-only. No regression gate is enforced.
     # Benchmark artifacts are uploaded per-commit for manual inspection.
@@ -27,14 +28,13 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
         with:
-          shared-key: lint-and-bench
-          save-if: false
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Run benchmarks
-        run: cargo bench
+        run: cargo bench --locked
 
       - name: Collect benchmark results
         run: bash scripts/collect_bench_results.sh

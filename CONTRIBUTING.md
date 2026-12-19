@@ -14,7 +14,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 - **Git**：用于克隆仓库和版本控制。
 
-- **本地编译依赖**：DuckDB 随程序编译，需要 C++ 编译器。Linux 还需要为达梦驱动的 native-tls 安装 OpenSSL 开发包和 pkg-config。Cargo 从 Git 获取锁定版本的 guangl/rust-dameng。
+- **本地编译依赖**：DuckDB 随程序编译，需要 C++ 编译器。Linux 还需要为达梦驱动的 native-tls 安装 OpenSSL 开发包和 pkg-config。Cargo 从 Git 获取锁定版本的私有驱动 `guangl/rust-dameng`，本地完整构建需要该仓库的读取权限。
 
 ### 克隆仓库
 
@@ -109,13 +109,19 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo test
 cargo build --release
-cargo package --locked
+bash scripts/check-source-package.sh
 ```
 
 4. 如果是新功能或 bug 修复，建议在 `tests/` 目录或模块内联测试块中增加对应的测试用例。
 5. 推送分支并发起 Pull Request。
 6. 在 PR 描述中说明修改内容、动机和测试情况。
-7. CI 将自动运行 clippy、fmt、跨平台测试、覆盖率、MSRV、发布包可构建性、依赖风险和文档死链检查，全部通过后方可合并。
+7. 主线和本仓库所有者在本仓库发起并触发的 PR 运行完整构建。其他 PR 运行格式、包文件清单和依赖审查等公开检查，合并前需由维护者审阅后在可信分支验证完整构建。
+
+### 私有驱动与 CI
+
+`RUST_DAMENG_READ_KEY` 是对应 `guangl/rust-dameng` 只读部署密钥的 Actions secret。仅在下载锁定依赖时使用，下载结束后删除临时密钥。不要在公开仓库缓存 Cargo 的 Git 检出或构建产物。轮换密钥时，先登记新的只读公钥并更新 secret，验证构建后再撤销旧公钥。
+
+CI 从 Cargo 的文件清单重建源码目录并编译。当前 Git 依赖无法直接发布到 crates.io，同名包由其他项目维护。发布流程仍要求 `cargo package --locked` 成功。
 8. 维护者审核后合并。
 
 ## Commit 规范

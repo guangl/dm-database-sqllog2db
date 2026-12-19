@@ -11,6 +11,8 @@ jobs:
   verification:
     name: Release quality gate
     uses: ./.github/workflows/ci.yaml
+    secrets:
+      RUST_DAMENG_READ_KEY: ${{ secrets.RUST_DAMENG_READ_KEY }}
     permissions:
       contents: read
 
@@ -35,7 +37,7 @@ jobs:
           echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list
           echo 'deb http://archive.debian.org/debian-security buster/updates main' >> /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false update
-          apt-get install -y curl build-essential ca-certificates
+          apt-get install -y curl build-essential ca-certificates git openssh-client libssl-dev pkg-config
 
       - uses: actions/checkout@v7
 
@@ -44,8 +46,10 @@ jobs:
         with:
           targets: x86_64-unknown-linux-gnu
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
+        with:
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Build
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu
@@ -74,7 +78,7 @@ jobs:
           echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list
           echo 'deb http://archive.debian.org/debian-security buster/updates main' >> /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false update
-          apt-get install -y curl build-essential ca-certificates
+          apt-get install -y curl build-essential ca-certificates git openssh-client libssl-dev pkg-config
 
       - uses: actions/checkout@v7
 
@@ -83,8 +87,10 @@ jobs:
         with:
           targets: aarch64-unknown-linux-gnu
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
+        with:
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Build
         run: cargo build --release --locked --target aarch64-unknown-linux-gnu
@@ -124,10 +130,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
         with:
-          key: ${{ matrix.target }}
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
@@ -162,8 +168,10 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
+        with:
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Verify tag matches crate version
         shell: bash
@@ -176,6 +184,9 @@ jobs:
             echo "::error::Release tag $RELEASE_TAG does not match Cargo.toml version $version"
             exit 1
           fi
+
+      - name: Verify crates.io package
+        run: cargo package --locked
 
       - name: Publish crate
         env:

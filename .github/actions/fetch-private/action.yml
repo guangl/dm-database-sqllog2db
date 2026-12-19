@@ -1,0 +1,28 @@
+name: Fetch locked dependencies
+description: Read the pinned private Dameng driver on a trusted runner
+inputs:
+  deploy-key:
+    description: Read-only deploy key for guangl/rust-dameng
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fetch with a temporary SSH identity
+      shell: bash
+      env:
+        DEPLOY_KEY: ${{ inputs.deploy-key }}
+      run: |
+        set -euo pipefail
+        : "${DEPLOY_KEY:?Missing RUST_DAMENG_READ_KEY}"
+        umask 077
+        keydir=$(mktemp -d)
+        trap 'rm -rf "$keydir"' EXIT
+        printf '%s\n' "$DEPLOY_KEY" > "$keydir/id"
+        unset DEPLOY_KEY
+        # GitHub's Ed25519 host key, pinned independently of the SSH connection.
+        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$keydir/hosts"
+        export GIT_SSH_COMMAND="ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$keydir/hosts' -i '$keydir/id'"
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0='url.ssh://git@github.com/guangl/rust-dameng.insteadOf'
+        export GIT_CONFIG_VALUE_0='https://github.com/guangl/rust-dameng'
+        CARGO_NET_GIT_FETCH_WITH_CLI=true cargo fetch --locked

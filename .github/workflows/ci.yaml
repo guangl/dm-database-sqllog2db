@@ -2,10 +2,14 @@ name: CI
 
 on:
   workflow_call:
+    secrets:
+      RUST_DAMENG_READ_KEY:
+        required: false
   push:
-    # Seed caches that future pull requests can restore from main.
     branches: [main]
     paths:
+      - .github/actions/fetch-private/**
+      - scripts/check-source-package.sh
       - Cargo.lock
       - Cargo.toml
       - .cargo/**
@@ -23,10 +27,26 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  public-checks:
+    name: Public source checks
+    runs-on: ubuntu-latest
+    outputs:
+      trusted: ${{ steps.trust.outputs.trusted }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: trust
+        run: echo "trusted=${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner) }}" >> "$GITHUB_OUTPUT"
+      - run: cargo fmt --all -- --check
+      - run: cargo package --list --locked > /dev/null
+
   test:
+    needs: public-checks
+    if: needs.public-checks.outputs.trusted == 'true'
     name: Test
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -37,21 +57,25 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
+        with:
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Run tests
         shell: bash
-        run: cargo test --locked --verbose
+        run: cargo test --locked
 
       - name: Run performance baseline (release)
         if: runner.os == 'Linux'
         run: cargo test --locked --release --test integration test_csv_throughput_baseline
 
   lint:
+    needs: public-checks
+    if: needs.public-checks.outputs.trusted == 'true'
     name: Lint
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -60,10 +84,10 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
         with:
-          shared-key: lint-and-bench
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -80,9 +104,11 @@ jobs:
         run: cargo bench --locked --no-run
 
   compatibility:
+    needs: public-checks
+    if: needs.public-checks.outputs.trusted == 'true'
     name: Compatibility and package
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -91,10 +117,10 @@ jobs:
         with:
           toolchain: "1.95.0"
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
         with:
-          shared-key: msrv
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Compile all targets with Rust 1.95
         run: cargo check --locked --all-targets
@@ -102,13 +128,15 @@ jobs:
       - name: Install stable Rust for package verification
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify publishable package
-        run: cargo package --locked
+      - name: Build the source package with the locked Git dependency
+        run: bash scripts/check-source-package.sh
 
   coverage:
+    needs: public-checks
+    if: needs.public-checks.outputs.trusted == 'true'
     name: Coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -122,8 +150,10 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Fetch locked dependencies
+        uses: ./.github/actions/fetch-private
+        with:
+          deploy-key: ${{ secrets.RUST_DAMENG_READ_KEY }}
 
       - name: Require 100% line and function coverage
         run: cargo llvm-cov --locked --all-features --fail-under-lines 100 --fail-under-functions 100
@@ -140,7 +170,10 @@ jobs:
           fail-on-severity: high
 
   export-memory:
+    needs: public-checks
     name: Export memory gate
     # Tagged releases run this gate against the uploaded release binaries instead.
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    if: needs.public-checks.outputs.trusted == 'true' && !startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/export-memory.yaml
+    secrets:
+      RUST_DAMENG_READ_KEY: ${{ secrets.RUST_DAMENG_READ_KEY }}
