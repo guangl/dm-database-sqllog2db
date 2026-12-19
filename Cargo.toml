@@ -3,15 +3,14 @@ name = "dm-database-sqllog2db"
 version = "4.0.0"
 edition = "2024"
 rust-version = "1.95"
-authors = ["guangl <guangl@example.com>"]
 description = "高性能 CLI 工具：流式解析达梦数据库 SQL 日志并导出到 Parquet、CSV、DuckDB 或达梦"
 documentation = "https://guangl.github.io/dm-database-sqllog2db/"
+readme = "README.md"
 repository = "https://github.com/guangl/dm-database-sqllog2db"
+license = "Apache-2.0"
 keywords = ["cli", "dm-database", "sqllog"]
 categories = ["command-line-utilities"]
 default-run = "sqllog2db"
-license = "Apache-2.0"
-readme = "README.md"
 
 exclude = [
   "/examples/*",
@@ -28,84 +27,18 @@ exclude = [
 [features]
 # Keep the existing CLI behavior while allowing deployments to compile only the
 # parser adapters they need. `all-parsers` is useful for development and CI.
-default = ["sqllog", "driver-jdbc"]
-sqllog = ["dep:dm-database-parser-sqllog"]
-driver-jdbc = ["dep:dm-database-driver-log", "dm-database-driver-log/jdbc"]
+default = ["driver-jdbc", "sqllog"]
+all-parsers = ["driver-dm-provider", "driver-jdbc", "sqllog"]
 driver-dm-provider = [
-    "dep:dm-database-driver-log",
-    "dm-database-driver-log/dm-provider",
+  "dep:dm-database-driver-log",
+  "dm-database-driver-log/dm-provider",
 ]
-all-parsers = ["sqllog", "driver-jdbc", "driver-dm-provider"]
+driver-jdbc = ["dep:dm-database-driver-log", "dm-database-driver-log/jdbc"]
+sqllog = ["dep:dm-database-parser-sqllog"]
 
 [[bin]]
 name = "sqllog2db"
 path = "src/main.rs"
-
-[dependencies]
-duckdb = { version = "1.20001.0", features = ["bundled"] }
-dameng = { git = "https://github.com/guangl/rust-dameng", rev = "8f610d58c4881da5bab0c652fd17ad2efbeef10b" }
-tempfile = "3.27.0"
-dm-database-driver-log = { version = "0.1.1", default-features = false, optional = true }
-dm-database-parser-sqllog = { version = "3.0.0-dev.1", optional = true }
-env_logger = "0.11.10"
-log = "0.4.32"
-thiserror = "2.0.18"
-itoa = "1.0"
-
-clap = { version = "4.6.1", features = ["derive", "env"] }
-serde = { version = "1.0.228", features = ["derive"] }
-toml = { version = "1.1.2", features = ["serde"] }
-ctrlc = "3"
-glob = "0.3"
-
-indicatif = "0.18"
-memchr = "2"
-arrow-array = "60.0.0"
-arrow-schema = "60.0.0"
-parquet = { version = "60.0.0", default-features = false, features = ["arrow", "zstd", "snap"] }
-
-
-[target.'cfg(windows)'.dependencies]
-winapi-util = "0.1.11"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[lints.rust]
-unsafe_code = "warn"
-missing_debug_implementations = "warn"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
-cargo = { level = "warn", priority = -1 }
-# 唯一保留的 allow：multiple_crate_versions 检查的是依赖图（外部 crate），不是本仓库代码。
-# 剩余冲突全部在依赖自身子树内，无法从本仓库 Cargo.toml 修复：
-#   - syn 2/3：过渡期宏依赖（wasm-bindgen/zerocopy + clap/serde/thiserror）
-#   - wit-bindgen 0.46/0.51：tempfile -> getrandom 的 WASI 目标子树
-# 待上游收敛后即可移除本行。cargo 组其余 lint 仍生效。
-multiple_crate_versions = "allow"
-
-[profile.release]
-opt-level = 3
-lto = "fat"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"
-
-[profile.flamegraph]
-inherits = "release"
-debug = true
-strip = "none"
-
-[dev-dependencies]
-criterion = { version = "0.8", default-features = false, features = [
-    "cargo_bench_support",
-    "html_reports",
-    "plotters",
-] }
-assert_cmd = "2"
-predicates = "3"
 
 [[test]]
 name = "integration"
@@ -116,16 +49,85 @@ name = "real_export_metadata"
 required-features = ["sqllog"]
 
 [[bench]]
+harness = false
 name = "bench_csv"
-harness = false
 required-features = ["sqllog"]
 
 [[bench]]
+harness = false
 name = "bench_filters"
-harness = false
 required-features = ["sqllog"]
 
 [[bench]]
-name = "bench_parser"
 harness = false
+name = "bench_parser"
 required-features = ["sqllog"]
+
+[dependencies]
+duckdb = { version = "1.20001.0", features = ["bundled"] }
+dameng = { git = "https://github.com/guangl/rust-dameng", rev = "8f610d58c4881da5bab0c652fd17ad2efbeef10b" }
+dm-database-driver-log = { version = "0.1.1", default-features = false, optional = true }
+dm-database-parser-sqllog = { version = "3.0.0-dev.1", optional = true }
+env_logger = "0.11.10"
+itoa = "1.0"
+log = "0.4.32"
+tempfile = "3.27.0"
+thiserror = "2.0.18"
+
+clap = { version = "4.6.1", features = ["derive", "env"] }
+ctrlc = "3"
+glob = "0.3"
+serde = { version = "1.0.228", features = ["derive"] }
+toml = { version = "1.1.2", features = ["serde"] }
+
+arrow-array = "60.0.0"
+arrow-schema = "60.0.0"
+indicatif = "0.18"
+memchr = "2"
+parquet = { version = "60.0.0", default-features = false, features = ["arrow", "snap", "zstd"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+criterion = {
+  version = "0.8",
+  default-features = false,
+  features = [
+    "cargo_bench_support",
+    "html_reports",
+    "plotters",
+  ]
+}
+predicates = "3"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
+
+[target."cfg(windows)".dependencies]
+winapi-util = "0.1.11"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# 唯一保留的 allow：multiple_crate_versions 检查的是依赖图（外部 crate），不是本仓库代码。
+# 剩余冲突全部在依赖自身子树内，无法从本仓库 Cargo.toml 修复：
+#   - syn 2/3：过渡期宏依赖（wasm-bindgen/zerocopy + clap/serde/thiserror）
+#   - wit-bindgen 0.46/0.51：tempfile -> getrandom 的 WASI 目标子树
+# 待上游收敛后即可移除本行。cargo 组其余 lint 仍生效。
+multiple_crate_versions = "allow"
+pedantic = { level = "warn", priority = -1 }
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_code = "warn"
+
+[profile.release]
+opt-level = 3
+strip = "symbols"
+lto = "fat"
+panic = "abort"
+codegen-units = 1
+
+[profile.flamegraph]
+inherits = "release"
+debug = true
+strip = "none"
